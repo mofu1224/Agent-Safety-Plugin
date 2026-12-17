@@ -7,8 +7,9 @@
  * 審査の中身（固定規則と2段の審査）はOpenCodeのプラグインと同じ。モデルのAPIは直接呼ぶ。
  * どの失敗でも、無審査で通す答えは返さない。
  */
+import { realpathSync } from "node:fs"
 import { performance } from "node:perf_hooks"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { Audit, auditPath } from "./audit.ts"
 import { DEFAULT_ACTIONS, matchesAction, parseConfig } from "./config.ts"
 import { redact } from "./redact.ts"
@@ -158,7 +159,21 @@ async function main(argv: readonly string[]): Promise<void> {
   if (output) process.stdout.write(`${JSON.stringify(output)}\n`)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/**
+ * 直接起動されたか。Nodeは起動したスクリプトをリンク先の実パスで読み込むので、実パス同士で比べる
+ * （macOSの /var → /private/var など、リンクを経由した配置で判定を返さずに終わらないように）。
+ */
+function isMain(): boolean {
+  const entry = process.argv[1]
+  if (!entry) return false
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return import.meta.url === pathToFileURL(entry).href
+  }
+}
+
+if (isMain()) {
   await main(process.argv.slice(2)).catch((error: unknown) => {
     // ここまで来ることはないはずだが、来ても無審査では通さない。
     process.stderr.write(`[agent-safety-plugin] ${redact(describe(error))}\n`)

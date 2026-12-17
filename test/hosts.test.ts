@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -319,13 +319,19 @@ test("設定や入力の誤りでは、無審査で通さない", async () => {
 test("フックの入口は、標準入力を読んで判定をJSONで返す", async () => {
   const config = join(dir, "cli.json")
   await writeFile(config, JSON.stringify({ model: "openrouter/m", audit: false }))
-  const child = execFile(process.execPath, [join(import.meta.dirname, "..", "src", "hook.ts"), "claude", "--config", config])
-  child.stdin?.end(JSON.stringify(input("Bash", { command: "git status" })))
-  let stdout = ""
-  child.stdout?.on("data", (chunk) => (stdout += chunk))
-  await new Promise((resolve) => child.on("close", resolve))
-  assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, "allow")
-  await assert.rejects(run(process.execPath, [join(import.meta.dirname, "..", "src", "hook.ts"), "other"]))
+  const root = join(import.meta.dirname, "..")
+  // リンクを経由した場所（macOSの /var → /private/var など）からの起動でも、判定を返す。
+  const linked = join(dir, "linked")
+  await symlink(root, linked, "junction")
+  for (const base of [root, linked]) {
+    const child = execFile(process.execPath, [join(base, "src", "hook.ts"), "claude", "--config", config])
+    child.stdin?.end(JSON.stringify(input("Bash", { command: "git status" })))
+    let stdout = ""
+    child.stdout?.on("data", (chunk) => (stdout += chunk))
+    await new Promise((resolve) => child.on("close", resolve))
+    assert.equal(JSON.parse(stdout || "{}").hookSpecificOutput?.permissionDecision, "allow", base)
+    await assert.rejects(run(process.execPath, [join(base, "src", "hook.ts"), "other"]), base)
+  }
 })
 
 // ---- 登録 ----
