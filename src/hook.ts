@@ -1,0 +1,167 @@
+/**
+ * Claude Code・Codex CLIのフックの入口。標準入力のJSONを審査し、判定を標準出力へ返す。
+ *
+ *   node src/hook.ts claude [--config <設定ファイル>]
+ *   node src/hook.ts codex  [--config <設定ファイル>]
+ *
+ * 審査の中身（固定規則と2段の審査）はOpenCodeのプラグインと同じ。モデルのAPIは直接呼ぶ。
+ * どの失敗でも、無審査で通す答えは返さない。
+ */
+import { performance } from "node:perf_hooks"
+import { pathToFileURL } from "node:url"
+import { Audit, auditPath } from "./audit.ts"
+import { DEFAULT_ACTIONS, matchesAction, parseConfig } from "./config.ts"
+import { redact } from "./redact.ts"
+import { describe, explain, failure, message, review, type ReviewDeps } from "./review.ts"
+import { isProtectedPath } from "./safe/sensitive.ts"
+import { textDecisions } from "./text.ts"
+import type { Effect } from "./types.ts"
+import { directApis, type DirectApis } from "./hosts/api.ts"
+import { HOSTS, readHookInput, toTarget, type Host, type HookInput, type Target } from "./hosts/input.ts"
+import { configPath, loadSettings } from "./hosts/settings.ts"
+import { transcriptReader } from "./hosts/transcript.ts"
+
+export interface HookOptions {
+  readonly configPath?: string | undefined
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly platform?: NodeJS.Platform
+  /** 試験で、APIの代わりに使う。 */
+  readonly apis?: (providers: Parameters<typeof directApis>[0]) => DirectApis
+}
+
+/** フックへ返すJSON。undefined は「判断しない」（各CLIの通常の権限の流れに任せる）。 */
+export type HookOutput = Record<string, unknown> | undefined
+
+const isTarget = (actions: readonly string[], target: Target) =>
+  matchesAction(actions, target.operation.action) &&
+  // 通常の編集は審査しない。
+  (target.operation.action !== "edit" || target.resources.some(isProtectedPath))
+
+/** 1回のフックの呼び出しを処理する。例外は投げない。 */
+export async function handle(host: Host, raw: unknown, options: HookOptions = {}): Promise<HookOutput> {
+  const env = options.env ?? process.env
+  let input: HookInput
+  try {
+    input = readHookInput(raw)
+  } catch (error) {
+    return respond(host, "PreToolUse", "ask", failure(describe(error)).reason)
+  }
+  const event = input.hook_event_name
+  try {
+    const target = toTarget(host, input, options.platform)
+    const loaded = await loadSettings(options.configPath ?? configPath(env))
+    const parsed = loaded.ok ? parseConfig(loaded.settings.options) : ({ ok: false, error: loaded.error } as const)
+    if (!parsed.ok) {
+      // 設定の誤りでも、対象の操作は無審査で通さない。
+      if (!isTarget(DEFAULT_ACTIONS, target)) return undefined
+      return respond(host, event, "ask", failure(`設定の誤り（${parsed.error}）`).reason)
+    }
+    const { config } = parsed
+    if (!isTarget(config.actions, target) || !loaded.ok) return undefined
+
+    const apis = (options.apis ?? ((providers) => directApis(providers, env)))(loaded.settings.providers)
+    const deps: ReviewDeps = {
+      config,
+      detected: {},
+      decisions: apis.decisions,
+      text: textDecisions(apis.text),
+      sessions: transcriptReader(host, input.transcript_path),
+    }
+    const start = performance.now()
+    const verdict = await review(deps, input.session_id, target.operation)
+    const elapsedMs = Math.round(performance.now() - start)
+    if (config.audit)
+      await new Audit(auditPath(env), config.auditCommands)
+        .write({
+          operation: target.operation,
+          verdict,
+          mode: config.mode,
+          model: modelName(config.model),
+          original: event,
+          elapsedMs,
+          host,
+        })
+        .catch(() => {})
+    if (config.mode === "observe") return undefined
+    // 権限設定の ask を残すなら、許可は返さず、各CLIの通常の確認に任せる。
+    if (verdict.effect === "allow" && !config.resolveAsk) return undefined
+    return respond(host, event, verdict.effect, explain(verdict))
+  } catch (error) {
+    return respond(host, event, "ask", failure(describe(error)).reason)
+  }
+}
+
+const modelName = (model: { providerID: string; id: string; variant?: string }) =>
+  `${model.providerID}/${model.id}${model.variant === undefined ? "" : `#${model.variant}`}`
+
+/** 判定を、各CLIのフックの出力の形にする。 */
+export function respond(host: Host, event: string, effect: Effect, reason: string): HookOutput {
+  if (host === "claude") {
+    if (event !== "PreToolUse") return undefined
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: effect,
+        permissionDecisionReason: effect === "allow" ? reason : message(effect, reason),
+      },
+    }
+  }
+  if (event === "PermissionRequest") {
+    // 承認の画面を出す前の判断。要確認なら、そのまま人に尋ねる。
+    if (effect === "ask") return undefined
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision: effect === "allow" ? { behavior: "allow" } : { behavior: "deny", message: message("deny", reason) },
+      },
+    }
+  }
+  if (event !== "PreToolUse") return undefined
+  // Codexの PreToolUse は許可と確認を返せない。許可は通常の流れに任せ、確認は拒否にする
+  // （確認を返すとフックの失敗とみなされ、そのまま実行されるため）。
+  if (effect === "allow") return undefined
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason:
+        effect === "deny"
+          ? message("deny", reason)
+          : `${message("ask", reason)}。Codexでは確認の画面を出せないため、実行を止めました。必要な操作なら、対象と影響を示して会話でユーザーの承認を得てから、もう一度実行してください。`,
+    },
+  }
+}
+
+async function readStdin(): Promise<string> {
+  let text = ""
+  process.stdin.setEncoding("utf8")
+  for await (const chunk of process.stdin) text += chunk
+  return text
+}
+
+async function main(argv: readonly string[]): Promise<void> {
+  const host = argv[0] as Host
+  const at = argv.indexOf("--config")
+  const config = at >= 0 ? argv[at + 1] : undefined
+  if (!HOSTS.includes(host)) {
+    process.stderr.write(`使い方: node src/hook.ts <${HOSTS.join("|")}> [--config <設定ファイル>]\n`)
+    process.exitCode = 2
+    return
+  }
+  let raw: unknown
+  try {
+    raw = JSON.parse(await readStdin())
+  } catch {
+    raw = undefined
+  }
+  const output = await handle(host, raw, { configPath: config })
+  if (output) process.stdout.write(`${JSON.stringify(output)}\n`)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main(process.argv.slice(2)).catch((error: unknown) => {
+    // ここまで来ることはないはずだが、来ても無審査では通さない。
+    process.stderr.write(`[opencode-safety-plugin] ${redact(describe(error))}\n`)
+    process.exitCode = 2
+  })
+}

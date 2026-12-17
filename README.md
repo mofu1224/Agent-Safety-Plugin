@@ -1,12 +1,14 @@
 ---
 type: README
 title: "Opencode-Safety-Plugin"
-description: OpenCodeのコマンド実行を、任意のモデルで審査するプラグインの使い方。
+description: OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグインの使い方。
 ---
 
 # Opencode-Safety-Plugin
 
 OpenCode V2がコマンドを実行する前に、選んだモデルで安全性を審査するプラグインです。OpenCodeで使えるモデルなら、どのAPIのものでも使えます。
+
+Claude CodeとCodex CLIでも、フックとして同じ審査を使えます。[Claude Code・Codex CLIで使う](#claude-codecodex-cliで使う)を参照してください。
 
 ## 仕組み
 
@@ -196,11 +198,84 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 
 トークン、パスワード、秘密鍵、メールアドレス、ユーザーフォルダ名は、形式から判別できる範囲で伏せます。すべての秘密情報を検出できるわけではありません。それ以外のエージェントの発言とツールの出力は送りません。
 
+## Claude Code・Codex CLIで使う
+
+ツールを実行する前のフック（`PreToolUse`）から `src/hook.ts` を呼び、OpenCodeと同じ固定規則と2段の審査を行います。OpenCodeは使わず、審査モデルのAPIを直接呼びます。
+
+### 必要なもの
+
+- Node.js 24以降（`node` を起動できること）
+- Claude Code 2.1.295以降（2.1.325で動作を確認）か、フックに対応したCodex CLI（0.178.0で動作を確認）
+- 審査モデルのAPIの鍵（環境変数に入れる）
+
+### 設定
+
+`~/.config/opencode-safety-plugin/config.json` に書きます（`XDG_CONFIG_HOME` があればその下。環境変数 `SAFETY_PLUGIN_CONFIG` か、登録時の `--config` で場所を変えられます）。項目は[設定](#設定)と同じで、APIの接続先の `providers` を加えます。
+
+```json
+{
+  "model": "openrouter/liquid/d1.3-ultra",
+  "providers": {
+    "openrouter": { "body": { "provider": { "zdr": true, "data_collection": "deny" } } }
+  }
+}
+```
+
+`openrouter`（鍵は `OPENROUTER_API_KEY`）、`openai`（`OPENAI_API_KEY`）、`anthropic`（`ANTHROPIC_API_KEY`）は書かなくても使えます。同じ名前で書くと、項目ごとに上書きします。
+
+| 項目 | 内容 |
+| --- | --- |
+| `api` | `openrouter`（OpenRouterの意思決定APIと会話API）、`openai`（OpenAI互換の `/chat/completions`）、`anthropic`（Messages API） |
+| `baseURL` | APIのURL。例: `http://127.0.0.1:8080/v1` |
+| `apiKeyEnv` | 鍵を読む環境変数の名前。鍵の要らないサーバーでは `null` |
+| `headers` | 足すヘッダー |
+| `body` | 要求の本文に足す値（OpenRouterの経路の指定など） |
+
+意思決定モデルを使えるのは `api: "openrouter"` だけで、ほかは会話モデルとして尋ねます。フックは呼ばれるたびに別のプロセスで動き、`method: "auto"` で見分けた結果を覚えていません。会話モデルを使うときは `"method": "text"` を書いてください（毎回、意思決定APIを1回試すのを省けます）。変種（`#low` など）は、`openai` では `reasoning_effort`、`openrouter` では `reasoning.effort` として送ります。
+
+鍵の環境変数は、Claude CodeやCodexを起動する前に設定してください。鍵が無いと審査に失敗し、人の確認（Codexでは拒否）になります。
+
+### 登録
+
+複製したリポジトリで、配置してから登録します。登録先の設定ファイルのほかの内容と書式は残ります。
+
+```sh
+npm run deploy
+npm run hooks -- claude --package <配置先>
+npm run hooks -- codex --package <配置先>
+```
+
+- Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` に登録します。
+- Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
+- `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` で登録先を変えられます。`--remove` で外します。
+
+Claude Codeは、プラグインとしても入れられます。登録のスクリプトと両方を使うと、同じ操作を2回審査します。
+
+```text
+/plugin marketplace add mofu1224/Opencode-Safety-Plugin
+/plugin install opencode-safety-plugin@opencode-safety-plugin
+```
+
+### OpenCodeとの違い
+
+| 状況 | Claude Code | Codex CLI |
+| --- | --- | --- |
+| 許可 | 許可を返し、確認を省く（設定の `deny`・`ask` の規則は残る） | 何も返さず、Codexの通常の流れに任せる。承認が要る操作は、承認の画面の前（`PermissionRequest`）でもう一度審査し、許可する |
+| 拒否 | 拒否 | 拒否 |
+| 要確認 | 人に確認（`-p` などの非対話では拒否） | 拒否（`PreToolUse` は確認を返せない）。承認の画面の前なら、人に確認 |
+| フックを起動できない、時間切れ | 実行させない（`onFailure: "block"`） | Codexの仕様で、そのまま実行される |
+
+- 審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。ほかのツールを審査するときは、`actions` と、登録したフックの `matcher` の両方に足してください。
+- 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
+- CLIの入力欄の下の表示は、OpenCodeだけです。
+- `observe` でも、審査が終わるまでツールの実行を待たせます。
+- 監査記録には、呼び出し元を `host` として残します。
+
 ## 限界
 
 - サンドボックスではありません。許可した後の動作は制限できません。
 - 実行されるスクリプトファイルの中身は読みません。`npm test`、`./check.ps1`、`python tools/verify_x.py` のような、名前から検証と分かるものはモデルを通さないため、書き換えられたスクリプトもそのまま実行されます。
-- ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCodeとこのプラグインの設定だけを審査します。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
+- ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCode・Claude Code・Codex CLIとこのプラグインの設定だけを審査します。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
 - 固定規則で許可する `git status` などは、展開済みの信頼できないリポジトリの `.git/config` の影響を受けることがあります。
 - プロジェクト側の設定で無効化や上書きをされる可能性があります。信頼できないリポジトリは開かないでください。
 - 自動化は登録時に1回だけ審査され、以後の実行では審査されません。

@@ -27,6 +27,8 @@ export interface AuditEntry {
   readonly model: string
   readonly original: string
   readonly elapsedMs: number
+  /** OpenCode以外から使ったときの、呼び出し元のCLI。 */
+  readonly host?: string
 }
 
 /** 監査記録。失敗しても審査の結果には影響させない。 */

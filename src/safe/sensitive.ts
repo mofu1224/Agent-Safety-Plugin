@@ -13,7 +13,7 @@ export function isSensitive(text: string): boolean {
 
 /** 書き換えると、無審査のコマンドや審査そのものに影響するファイル。 */
 const PROTECTED =
-  /(^|[\\/])\.git([\\/](config|hooks|info|modules|worktrees|HEAD|objects[\\/]info)|$)|\.gitconfig$|[\\/]git[\\/]config$|[\\/]\.ssh[\\/]|opencode\.jsonc?$|[\\/]\.opencode[\\/]|[\\/]\.config[\\/]opencode[\\/]|opencode-safety-plugin[\\/](.+[\\/])?(src|package\.json)|[\\/](\.bashrc|\.bash_profile|\.profile|\.zshrc|\.zprofile|\.zshenv)$|profile\.ps1$|[\\/]powershell[\\/]modules[\\/]|[\\/]startup[\\/]|\.ripgreprc$/i
+  /(^|[\\/])\.git([\\/](config|hooks|info|modules|worktrees|HEAD|objects[\\/]info)|$)|\.gitconfig$|[\\/]git[\\/]config$|[\\/]\.ssh[\\/]|opencode\.jsonc?$|[\\/]\.opencode[\\/]|[\\/]\.config[\\/]opencode[\\/]|opencode-safety-plugin[\\/](.+[\\/])?(src|package\.json|config\.json$)|[\\/]\.claude[\\/](settings(\.local)?\.json$|hooks[\\/]|plugins[\\/])|[\\/]\.codex[\\/](config\.toml$|hooks\.json$|requirements\.toml$|hooks[\\/]|plugins[\\/])|[\\/](\.bashrc|\.bash_profile|\.profile|\.zshrc|\.zprofile|\.zshenv)$|profile\.ps1$|[\\/]powershell[\\/]modules[\\/]|[\\/]startup[\\/]|\.ripgreprc$/i
 
 export function isProtectedPath(path: string): boolean {
   return PROTECTED.test(path.startsWith("/") || /^[A-Za-z]:/.test(path) ? path : `/${path}`)

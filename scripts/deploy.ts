@@ -28,3 +28,4 @@ else {
   console.log(`配置しました: ${target}`)
 }
 console.log("opencode.json の package に、このパスを指定してください。")
+console.log("Claude Code・Codex CLIでは、npm run hooks -- claude|codex --package <このパス> で登録します。")

@@ -1,8 +1,8 @@
 {
   "name": "opencode-safety-plugin",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
-  "description": "OpenCodeのコマンド実行を、任意のモデルで審査するプラグイン",
+  "description": "OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグイン",
   "license": "MIT",
   "author": "mofu1224",
   "repository": {
@@ -31,6 +31,7 @@
     "deploy": "npm run check && node scripts/deploy.ts",
     "smoke": "node scripts/smoke.ts",
     "mode": "node scripts/mode.ts",
+    "hooks": "node scripts/hooks.ts",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

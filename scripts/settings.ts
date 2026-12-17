@@ -85,3 +85,56 @@ export function changeSettings(original: string, change: Change): string {
   read(text)
   return bom + text
 }
+
+/** Claude Code・Codex CLIのフックの登録に付ける目印。登録の入れ替えと削除に使う。 */
+export const HOOK_LABEL = "安全審査（opencode-safety-plugin）"
+
+/** フックの登録。command と args は、そのCLIで起動できる形に組み立て済みのもの。 */
+export interface HookEntry {
+  readonly event: string
+  readonly matcher: string
+  readonly handler: Readonly<Record<string, unknown>>
+}
+
+/**
+ * フックの設定（Claude Codeの settings.json、Codexの hooks.json）に、このプラグインの登録を入れる。
+ * 以前の登録は外してから入れ直す。entries が空なら、外すだけ。ほかの登録には触れない。
+ */
+export function changeHooks(original: string, entries: readonly HookEntry[]): string {
+  const bom = original.startsWith("﻿") ? "﻿" : ""
+  let text = original.slice(bom.length).trim() === "" ? "{}" : original.slice(bom.length)
+  const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "
+  const formattingOptions = {
+    insertSpaces: !indent.startsWith("\t"),
+    tabSize: indent.startsWith("\t") ? 1 : indent.length,
+    eol: text.includes("\r\n") ? "\r\n" : "\n",
+  }
+  const set = (path: JSONPath, value: unknown) => {
+    text = applyEdits(text, modify(text, path, value, { formattingOptions }))
+  }
+  const ours = (handler: unknown) => isRecord(handler) && handler.statusMessage === HOOK_LABEL
+
+  const { hooks } = read(text)
+  if (hooks !== undefined && !isRecord(hooks)) throw new Error("hooks の形を判別できません。手動で変更してください")
+  const current = (hooks ?? {}) as Record<string, unknown>
+  const events = new Set([...Object.keys(current), ...entries.map((entry) => entry.event)])
+  for (const event of events) {
+    const groups = current[event] ?? []
+    if (!Array.isArray(groups)) throw new Error(`hooks.${event} の形を判別できません。手動で変更してください`)
+    // 以前の登録を外す。ほかの登録と同じ組に入っていれば、その登録だけを外す。
+    const kept = groups.flatMap((group: unknown) => {
+      if (!isRecord(group) || !Array.isArray(group.hooks) || !group.hooks.some(ours)) return [group]
+      const rest = group.hooks.filter((handler: unknown) => !ours(handler))
+      return rest.length === 0 ? [] : [{ ...group, hooks: rest }]
+    })
+    const added = entries
+      .filter((entry) => entry.event === event)
+      .map((entry) => ({ matcher: entry.matcher, hooks: [entry.handler] }))
+    const next = [...kept, ...added]
+    if (JSON.stringify(next) === JSON.stringify(groups)) continue
+    set(["hooks", event], next.length === 0 ? undefined : next)
+  }
+  const after = read(text).hooks
+  if (isRecord(after) && Object.keys(after).length === 0) set(["hooks"], undefined)
+  return bom + text
+}

@@ -1,0 +1,9 @@
+{
+  "name": "opencode-safety-plugin",
+  "displayName": "Safety Review",
+  "version": "2.2.0",
+  "description": "コマンドの実行前に、選んだモデルで安全性を審査する",
+  "author": { "name": "mofu1224" },
+  "repository": "https://github.com/mofu1224/Opencode-Safety-Plugin",
+  "license": "MIT"
+}

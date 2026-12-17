@@ -1,0 +1,20 @@
+{
+  "description": "コマンドの実行前に、選んだモデルで安全性を審査する",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|PowerShell|Monitor|Edit|Write|MultiEdit|NotebookEdit)$|^mcp__",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/src/hook.ts", "claude"],
+            "timeout": 90,
+            "onFailure": "block",
+            "statusMessage": "安全審査（opencode-safety-plugin）"
+          }
+        ]
+      }
+    ]
+  }
+}
