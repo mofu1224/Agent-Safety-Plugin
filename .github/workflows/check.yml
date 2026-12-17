@@ -22,6 +22,8 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts --legacy-peer-deps
       - run: npm run check
+      # Claude Code・Codex CLIのフックを、登録する形のまま起動する。審査は代役で、鍵は使わない。
+      - run: npm run smoke:hooks -- --offline
       # 実物のOpenCodeで動かす。審査は代役で、鍵は使わない。
       - run: npm install --global @opencode/cli@2.4.3
       - name: smoke

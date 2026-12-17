@@ -30,6 +30,7 @@
     "eval": "node eval/run.ts",
     "deploy": "npm run check && node scripts/deploy.ts",
     "smoke": "node scripts/smoke.ts",
+    "smoke:hooks": "node scripts/smoke-hooks.ts",
     "mode": "node scripts/mode.ts",
     "hooks": "node scripts/hooks.ts",
     "check": "npm run typecheck && npm test"
@@ -45,6 +46,7 @@
     "typescript": "7.0.2"
   },
   "overrides": {
-    "cross-spawn": "^7.1.0"
+    "cross-spawn": "^7.1.0",
+    "tar": "^8.0.0"
   }
 }

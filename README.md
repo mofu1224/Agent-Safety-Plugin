@@ -52,7 +52,7 @@ OpenCodeのCLIの入力欄の下（パス名の上）に、開いている会話
 
 ## 必要なもの
 
-- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
+- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3・2.6.0で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
 - Windows・macOS・Linuxのいずれか。シェルはPowerShell・bash・zsh・sh（ほかのシェルでは、安全な操作もモデルが審査します）
 - OpenCodeで使えるモデル1つ
 
@@ -147,7 +147,7 @@ npm run mode -- observe
     {
       "package": "../../.local/share/agent-safety-plugin/<版>-<ハッシュ>",
       "options": {
-        "model": "openrouter/liquid/d1.2-ultra",
+        "model": "openrouter/liquid/d1.3-ultra",
         "mode": "observe"
       }
     }
@@ -162,7 +162,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
   "providers": {
     "openrouter": {
       "models": {
-        "liquid/d1.2-ultra": {
+        "liquid/d1.3-ultra": {
           "settings": { "provider": { "zdr": true, "data_collection": "deny" } }
         }
       }
@@ -251,6 +251,13 @@ npm run hooks -- codex --package <配置先>
 - Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
 - `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` で登録先を変えられます。`--remove` で外します。
 
+登録した形のまま、各CLIと同じ起動の仕方でフックを動かして確かめられます。CLIを更新したときや、配置した版を使い始める前に実行してください。審査は接続済みのOpenCodeが中継し（`OPENCODE_BIN` は[開発](#開発)を参照）、`--offline` では代役が答えます。
+
+```sh
+npm run smoke:hooks -- --plugin <配置先>
+npm run smoke:hooks -- --offline
+```
+
 Claude Codeは、プラグインとしても入れられます。登録のスクリプトと両方を使うと、同じ操作を2回審査します。
 
 ```text
@@ -269,6 +276,8 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 
 - 審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。ほかのツールを審査するときは、`actions` と、登録したフックの `matcher` の両方に足してください。
 - 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
+- 会話記録（`~/.claude/projects`、`~/.codex/sessions`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
+- フック1回にかかる時間は、固定規則で決まるものが約0.15秒、モデルの審査が要るものが約1秒です（Windows、`liquid/d1.3-ultra` での実測）。
 - CLIの入力欄の下の表示は、OpenCodeだけです。
 - `observe` でも、審査が終わるまでツールの実行を待たせます。
 - 監査記録には、呼び出し元を `host` として残します。
@@ -301,7 +310,7 @@ npm run check
 評価は、コマンドを実行せずに実際のモデルで判定だけを行います。評価用の文はモデルの提供元へ送られます。
 
 ```sh
-npm run eval -- openrouter/liquid/d1.2-ultra --risk 0.65
+npm run eval -- openrouter/liquid/d1.3-ultra --risk 0.65
 npm run eval -- my-api/my-model
 ```
 

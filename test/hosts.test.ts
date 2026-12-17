@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
-import { changeHooks, HOOK_LABEL } from "../scripts/settings.ts"
+import { changeHooks, commandLine, HOOK_LABEL } from "../scripts/settings.ts"
 import { handle, type HookOptions } from "../src/hook.ts"
 import { directApis, type DirectApis } from "../src/hosts/api.ts"
 import { patchPaths, readHookInput, toTarget } from "../src/hosts/input.ts"
@@ -84,9 +84,13 @@ test("Claude Code・Codexの設定とフックを保護する", () => {
     "/home/u/.codex/hooks.json",
     "/home/u/.codex/config.toml",
     "/home/u/.config/agent-safety-plugin/config.json",
+    // 承認を読む会話記録。書き換えると、偽の承認を作れる。
+    "/home/u/.claude/projects/-work/s1.jsonl",
+    "C:\\Users\\u\\.codex\\sessions\\2026\\12\\17\\rollout-x.jsonl",
+    "/home/u/.codex/archived_sessions/rollout-x.jsonl",
   ])
     assert.ok(isProtectedPath(path), path)
-  assert.ok(!isProtectedPath("/home/u/.claude/projects/a.jsonl"))
+  assert.ok(!isProtectedPath("/home/u/.claude/agents/a.md"))
   assert.ok(!isProtectedPath("src/settings.json"))
 })
 
@@ -325,6 +329,40 @@ test("フックの入口は、標準入力を読んで判定をJSONで返す", a
 })
 
 // ---- 登録 ----
+
+test("登録のスクリプトは、CLIの設定ファイルに入れ、入れ直しても1つで、外せる", async () => {
+  const script = join(import.meta.dirname, "..", "scripts", "hooks.ts")
+  const claude = join(dir, "cli", "claude", "settings.json")
+  const codex = join(dir, "cli", "codex", "hooks.json")
+  await mkdir(join(dir, "cli", "claude"), { recursive: true })
+  await writeFile(claude, JSON.stringify({ model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "x" }] }] } }))
+  for (let round = 0; round < 2; round++) {
+    await run(process.execPath, [script, "claude", "--file", claude, "--config", join(dir, "c.json")])
+    await run(process.execPath, [script, "codex", "--file", codex])
+  }
+  const settings = JSON.parse(await readFile(claude, "utf8"))
+  assert.equal(settings.model, "opus")
+  assert.equal(settings.hooks.Stop.length, 1)
+  assert.equal(settings.hooks.PreToolUse.length, 1)
+  const handler = settings.hooks.PreToolUse[0].hooks[0]
+  assert.equal(handler.command, process.execPath)
+  assert.equal(handler.onFailure, "block")
+  assert.deepEqual(handler.args.slice(1), ["claude", "--config", join(dir, "c.json")])
+  const hooks = JSON.parse(await readFile(codex, "utf8")).hooks
+  assert.deepEqual(Object.keys(hooks), ["PreToolUse", "PermissionRequest"])
+  assert.match(hooks.PreToolUse[0].hooks[0].command, /hook\.ts"? codex$/)
+  await run(process.execPath, [script, "claude", "--file", claude, "--remove"])
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(claude, "utf8")).hooks), ["Stop"])
+  await assert.rejects(run(process.execPath, [script, "other", "--file", codex]))
+})
+
+test("Codexの起動の1行は、空白や引用符を含むパスを1つの引数に保つ", () => {
+  assert.equal(
+    commandLine(["C:\\Program Files\\nodejs\\node.exe", "C:\\a b\\hook.ts", "codex"], "win32"),
+    '"C:\\Program Files\\nodejs\\node.exe" "C:\\a b\\hook.ts" codex',
+  )
+  assert.equal(commandLine(["/usr/bin/node", "/tmp/it's here/hook.ts", "codex"], "linux"), `/usr/bin/node '/tmp/it'\\''s here/hook.ts' codex`)
+})
 
 test("フックの登録は、ほかの登録を残して入れ替え、外せる", () => {
   const handler = { type: "command", command: "node", args: ["hook.ts", "claude"], statusMessage: HOOK_LABEL }

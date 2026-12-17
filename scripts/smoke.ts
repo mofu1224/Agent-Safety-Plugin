@@ -20,7 +20,7 @@ import { OPENCODE, pretend, startRelay } from "./host.ts"
 const { values } = parseArgs({
   options: {
     plugin: { type: "string", default: resolve(import.meta.dirname, "..") },
-    model: { type: "string", default: "openrouter/liquid/d1.2-ultra" },
+    model: { type: "string", default: "openrouter/liquid/d1.3-ultra" },
     offline: { type: "boolean", default: false },
   },
 })

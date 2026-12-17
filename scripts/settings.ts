@@ -97,6 +97,54 @@ export interface HookEntry {
   readonly handler: Readonly<Record<string, unknown>>
 }
 
+/** 審査の上限（60秒）と起動の時間より長くする。 */
+const HOOK_TIMEOUT_SECONDS = 90
+export const CLAUDE_MATCHER = "^(Bash|PowerShell|Monitor|Edit|Write|MultiEdit|NotebookEdit)$|^mcp__"
+export const CODEX_MATCHER = "^(Bash|apply_patch)$|^mcp__"
+
+/** Codexはフックを、Windowsでは cmd.exe /C、それ以外では sh -lc で起動する。その1行を組み立てる。 */
+export function commandLine(parts: readonly string[], platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32") return parts.map((part) => (/[\s"&|<>^%()]/.test(part) ? `"${part}"` : part)).join(" ")
+  return parts.map((part) => (/^[\w./:=@%+-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`)).join(" ")
+}
+
+/** そのCLIへ登録するフック。node と審査の入口は絶対パスで指定する。 */
+export function hookEntries(
+  host: "claude" | "codex",
+  node: string,
+  script: string,
+  config?: string,
+  platform: NodeJS.Platform = process.platform,
+): HookEntry[] {
+  const args = [script, host, ...(config === undefined ? [] : ["--config", config])]
+  if (host === "claude")
+    return [
+      {
+        event: "PreToolUse",
+        matcher: CLAUDE_MATCHER,
+        handler: {
+          type: "command",
+          command: node,
+          args,
+          timeout: HOOK_TIMEOUT_SECONDS,
+          // 起動できない、時間切れなどのときは実行させない。
+          onFailure: "block",
+          statusMessage: HOOK_LABEL,
+        },
+      },
+    ]
+  const handler = {
+    type: "command",
+    command: commandLine([node, ...args], platform),
+    timeout: HOOK_TIMEOUT_SECONDS,
+    statusMessage: HOOK_LABEL,
+  }
+  return [
+    { event: "PreToolUse", matcher: CODEX_MATCHER, handler },
+    { event: "PermissionRequest", matcher: CODEX_MATCHER, handler },
+  ]
+}
+
 /**
  * フックの設定（Claude Codeの settings.json、Codexの hooks.json）に、このプラグインの登録を入れる。
  * 以前の登録は外してから入れ直す。entries が空なら、外すだけ。ほかの登録には触れない。
