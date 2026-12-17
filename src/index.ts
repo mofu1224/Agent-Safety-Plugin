@@ -24,14 +24,14 @@ async function optional<T>(name: string, register: () => Promise<T>): Promise<T 
   try {
     return await register()
   } catch (error) {
-    console.error(`[opencode-safety-plugin] ${name} を使えません: ${describe(error)}`)
+    console.error(`[agent-safety-plugin] ${name} を使えません: ${describe(error)}`)
     return undefined
   }
 }
 
 /** 実行時の依存を無くすため、Plugin.define（値をそのまま返すだけ）は使わない。 */
 const plugin: Plugin.Plugin = {
-  id: "opencode-safety-plugin",
+  id: "agent-safety-plugin",
   async setup(ctx) {
     const parsed = parseConfig(ctx.options)
     const actions = parsed.ok ? parsed.config.actions : DEFAULT_ACTIONS
@@ -42,7 +42,7 @@ const plugin: Plugin.Plugin = {
 
     if (!parsed.ok) {
       // 読込を失敗させると無審査になるため、対象の操作をすべて人の確認へ回す。
-      console.error(`[opencode-safety-plugin] ${parsed.error}`)
+      console.error(`[agent-safety-plugin] ${parsed.error}`)
       await ctx.permission.hook("evaluate", (event) => {
         if (event.effect === "deny" || !isTarget(event)) return
         event.effect = "ask"

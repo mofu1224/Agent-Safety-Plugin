@@ -1,10 +1,10 @@
 ---
 type: README
-title: "Opencode-Safety-Plugin"
+title: "Agent-Safety-Plugin"
 description: OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグインの使い方。
 ---
 
-# Opencode-Safety-Plugin
+# Agent-Safety-Plugin
 
 OpenCode V2がコマンドを実行する前に、選んだモデルで安全性を審査するプラグインです。OpenCodeで使えるモデルなら、どのAPIのものでも使えます。
 
@@ -85,7 +85,7 @@ opencode api get "/api/model?types=decision"
     }
   },
   "plugins": [
-    { "package": "github:mofu1224/Opencode-Safety-Plugin", "options": { "model": "my-api/my-model" } }
+    { "package": "github:mofu1224/Agent-Safety-Plugin", "options": { "model": "my-api/my-model" } }
   ]
 }
 ```
@@ -96,7 +96,9 @@ opencode api get "/api/model?types=decision"
 
 ## 導入
 
-`opencode.json` か `opencode.jsonc` の `plugins` に、上の例のように `github:mofu1224/Opencode-Safety-Plugin` を書きます。`#` に続けてコミットを指定すると、版を固定できます。プラグインは実行時の依存を持ちません。
+`opencode.json` か `opencode.jsonc` の `plugins` に、上の例のように `github:mofu1224/Agent-Safety-Plugin` を書きます。`#` に続けてコミットを指定すると、版を固定できます。プラグインは実行時の依存を持ちません。
+
+2.2.0で、Opencode-Safety-PluginからAgent-Safety-Pluginに改名しました。配置先・監査記録・設定の場所にある `opencode-safety-plugin` は、`agent-safety-plugin` に変わります。以前の監査記録は元の場所に残ります。`npm run mode` は、以前の名前の配置を指す登録も切り替えられます。
 
 複製したリポジトリから配置するときは、次を実行します。
 
@@ -104,7 +106,7 @@ opencode api get "/api/model?types=decision"
 npm run deploy
 ```
 
-検査に通った版を `~/.local/share/opencode-safety-plugin/<版>-<ハッシュ>` へ写します。開発フォルダを直接 `package` に指定すると、編集のたびに再読込されて読み込みに失敗し、無審査になることがあります。
+検査に通った版を `~/.local/share/agent-safety-plugin/<版>-<ハッシュ>` へ写します。開発フォルダを直接 `package` に指定すると、編集のたびに再読込されて読み込みに失敗し、無審査になることがあります。
 
 配置した版は、隔離したOpenCodeで実動を確かめられます。OpenCodeを更新したときも実行してください。
 
@@ -143,7 +145,7 @@ npm run mode -- observe
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "../../.local/share/opencode-safety-plugin/<版>-<ハッシュ>",
+      "package": "../../.local/share/agent-safety-plugin/<版>-<ハッシュ>",
       "options": {
         "model": "openrouter/liquid/d1.2-ultra",
         "mode": "observe"
@@ -185,7 +187,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 
 個別に `ask` とした規則も、審査に通れば許可されます（`resolveAsk`）。
 
-監査記録は `$XDG_STATE_HOME/opencode-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。
+監査記録は `$XDG_STATE_HOME/agent-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。
 
 ## 外部へ送る情報
 
@@ -210,7 +212,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 
 ### 設定
 
-`~/.config/opencode-safety-plugin/config.json` に書きます（`XDG_CONFIG_HOME` があればその下。環境変数 `SAFETY_PLUGIN_CONFIG` か、登録時の `--config` で場所を変えられます）。項目は[設定](#設定)と同じで、APIの接続先の `providers` を加えます。
+`~/.config/agent-safety-plugin/config.json` に書きます（`XDG_CONFIG_HOME` があればその下。環境変数 `SAFETY_PLUGIN_CONFIG` か、登録時の `--config` で場所を変えられます）。項目は[設定](#設定)と同じで、APIの接続先の `providers` を加えます。
 
 ```json
 {
@@ -252,8 +254,8 @@ npm run hooks -- codex --package <配置先>
 Claude Codeは、プラグインとしても入れられます。登録のスクリプトと両方を使うと、同じ操作を2回審査します。
 
 ```text
-/plugin marketplace add mofu1224/Opencode-Safety-Plugin
-/plugin install opencode-safety-plugin@opencode-safety-plugin
+/plugin marketplace add mofu1224/Agent-Safety-Plugin
+/plugin install agent-safety-plugin@agent-safety-plugin
 ```
 
 ### OpenCodeとの違い

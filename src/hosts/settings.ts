@@ -17,10 +17,10 @@ export type SettingsResult = { readonly ok: true; readonly settings: HostSetting
 
 type Env = Readonly<Record<string, string | undefined>>
 
-/** 既定は `$XDG_CONFIG_HOME/opencode-safety-plugin/config.json`（未設定なら `~/.config`）。 */
+/** 既定は `$XDG_CONFIG_HOME/agent-safety-plugin/config.json`（未設定なら `~/.config`）。 */
 export function configPath(env: Env = process.env): string {
   if (env.SAFETY_PLUGIN_CONFIG) return env.SAFETY_PLUGIN_CONFIG
-  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode-safety-plugin", "config.json")
+  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-safety-plugin", "config.json")
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

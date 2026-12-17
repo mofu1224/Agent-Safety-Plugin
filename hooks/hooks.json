@@ -11,7 +11,7 @@
             "args": ["${CLAUDE_PLUGIN_ROOT}/src/hook.ts", "claude"],
             "timeout": 90,
             "onFailure": "block",
-            "statusMessage": "安全審査（opencode-safety-plugin）"
+            "statusMessage": "安全審査（agent-safety-plugin）"
           }
         ]
       }

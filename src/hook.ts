@@ -161,7 +161,7 @@ async function main(argv: readonly string[]): Promise<void> {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await main(process.argv.slice(2)).catch((error: unknown) => {
     // ここまで来ることはないはずだが、来ても無審査では通さない。
-    process.stderr.write(`[opencode-safety-plugin] ${redact(describe(error))}\n`)
+    process.stderr.write(`[agent-safety-plugin] ${redact(describe(error))}\n`)
     process.exitCode = 2
   })
 }

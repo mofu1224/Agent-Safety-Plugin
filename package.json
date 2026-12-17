@@ -1,5 +1,5 @@
 {
-  "name": "opencode-safety-plugin",
+  "name": "agent-safety-plugin",
   "version": "2.2.0",
   "private": true,
   "description": "OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグイン",
@@ -7,7 +7,7 @@
   "author": "mofu1224",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mofu1224/Opencode-Safety-Plugin.git"
+    "url": "git+https://github.com/mofu1224/Agent-Safety-Plugin.git"
   },
   "type": "module",
   "exports": {

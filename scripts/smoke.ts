@@ -60,7 +60,7 @@ const mcpCode = (command: string) => ({
 })
 
 // 空白と日本語を含む場所で、依存のない写しを読み込ませる。
-const installed = join(root, "opencode-safety-plugin 写し")
+const installed = join(root, "agent-safety-plugin 写し")
 for (const name of ["src", "package.json"])
   await cp(join(values.plugin, name), join(installed, name), { recursive: true })
 
@@ -232,7 +232,7 @@ async function withServer(
         ["/api/model", "/api/model?types=decision", "/api/plugin"].map((path) => api("GET", path)),
       )
         .then(([chat, decisions, plugins]) => {
-          const status = plugins.data.find((item: any) => item.id === "opencode-safety-plugin")?.state?.status
+          const status = plugins.data.find((item: any) => item.id === "agent-safety-plugin")?.state?.status
           return (
             chat.data.some((item: any) => item.providerID === "smoke") &&
             (!options.active || decisions.data.some((item: any) => `${item.providerID}/${item.id}` === values.model)) &&

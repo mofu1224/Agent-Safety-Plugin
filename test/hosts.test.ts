@@ -83,7 +83,7 @@ test("Claude Code・Codexの設定とフックを保護する", () => {
     "C:\\Users\\u\\.claude\\hooks\\x.sh",
     "/home/u/.codex/hooks.json",
     "/home/u/.codex/config.toml",
-    "/home/u/.config/opencode-safety-plugin/config.json",
+    "/home/u/.config/agent-safety-plugin/config.json",
   ])
     assert.ok(isProtectedPath(path), path)
   assert.ok(!isProtectedPath("/home/u/.claude/projects/a.jsonl"))
@@ -297,7 +297,7 @@ test("対象外の操作、観察モード、resolveAsk が false の許可に�
   assert.equal(await call("claude", input("Edit", { file_path: "src/a.ts" })), undefined)
   assert.equal(await call("claude", input("Bash", { command: "rm -rf build" }), { mode: "observe" }, { probabilities: { irreversible: 0.97 } }), undefined)
   assert.equal(await call("claude", input("Bash", { command: "git status" }), { resolveAsk: false }), undefined)
-  const audit = await readFile(join(dir, "state", "opencode-safety-plugin", "audit.jsonl"), "utf8")
+  const audit = await readFile(join(dir, "state", "agent-safety-plugin", "audit.jsonl"), "utf8")
   assert.match(audit, /"host":"claude"/)
 })
 

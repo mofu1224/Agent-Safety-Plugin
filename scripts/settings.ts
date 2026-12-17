@@ -8,7 +8,8 @@ export interface Change {
   readonly package?: string | undefined
 }
 
-const PLUGIN = /opencode-safety-plugin/i
+/** 改名前（opencode-safety-plugin）の登録も、切り替えの対象にする。 */
+const PLUGIN = /(agent|opencode)-safety-plugin/i
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -87,7 +88,7 @@ export function changeSettings(original: string, change: Change): string {
 }
 
 /** Claude Code・Codex CLIのフックの登録に付ける目印。登録の入れ替えと削除に使う。 */
-export const HOOK_LABEL = "安全審査（opencode-safety-plugin）"
+export const HOOK_LABEL = "安全審査（agent-safety-plugin）"
 
 /** フックの登録。command と args は、そのCLIで起動できる形に組み立て済みのもの。 */
 export interface HookEntry {
