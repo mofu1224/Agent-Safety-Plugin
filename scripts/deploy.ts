@@ -14,7 +14,7 @@ const files = (await readdir(join(root, "src"), { recursive: true }))
   .map((name) => name.replaceAll("\\", "/"))
   .filter((name) => /\.tsx?$/.test(name))
 for (const name of files.sort()) hash.update(name).update(await readFile(join(root, "src", name)))
-const base = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-safety-plugin")
+const base = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "agent-safety-plugin")
 const target = join(base, `${version}-${hash.digest("hex").slice(0, 8)}`)
 
 if (await stat(target).catch(() => undefined)) console.log(`配置済みです: ${target}`)
@@ -28,3 +28,4 @@ else {
   console.log(`配置しました: ${target}`)
 }
 console.log("opencode.json の package に、このパスを指定してください。")
+console.log("Claude Code・Codex CLIでは、npm run hooks -- claude|codex --package <このパス> で登録します。")

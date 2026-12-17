@@ -525,7 +525,9 @@ test("保護: Gitと審査の設定だけを対象にする", () => {
     "/home/a/.config/opencode/opencode.jsonc",
     "/home/a/.ssh/config",
     "/home/a/.zshrc",
-    "E:/x/Opencode-Safety-Plugin/src/policy.ts",
+    "E:/x/Agent-Safety-Plugin/src/policy.ts",
+    "/home/a/.local/share/agent-safety-plugin/1.2.0-abc/src/index.ts",
+    // 改名前の配置も守る。
     "/home/a/.local/share/opencode-safety-plugin/1.2.0-abc/src/index.ts",
   ]
   for (const path of paths) assert.ok(isProtectedPath(path), path)

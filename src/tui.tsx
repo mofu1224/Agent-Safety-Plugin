@@ -9,7 +9,7 @@ const TICK_MS = 100
 
 /** CLIの入力欄の下、パス名の上に、審査の状態を1行で出す。 */
 const plugin: Plugin.Definition = {
-  id: "opencode-safety-plugin.tui",
+  id: "agent-safety-plugin.tui",
   setup(context) {
     const [boards, setBoards] = createSignal<Readonly<Record<string, Board>>>({})
     const rootOf = (sessionID: string) => {
@@ -30,7 +30,7 @@ const plugin: Plugin.Definition = {
         setBoards((all) => record(all, rootOf(status.sessionID), status, Date.now()))
       })
     } catch (error) {
-      console.error(`[opencode-safety-plugin] 審査の表示を使えません: ${String(error)}`)
+      console.error(`[agent-safety-plugin] 審査の表示を使えません: ${String(error)}`)
     }
 
     // 表示の失敗でCLIを止めない。色を読めないテーマや版では、色を付けずに出す。
@@ -159,7 +159,7 @@ const plugin: Plugin.Definition = {
         },
       })
     } catch (error) {
-      console.error(`[opencode-safety-plugin] 審査の表示を使えません: ${String(error)}`)
+      console.error(`[agent-safety-plugin] 審査の表示を使えません: ${String(error)}`)
     }
 
     return () => {

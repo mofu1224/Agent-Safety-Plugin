@@ -19,7 +19,7 @@ const text = { type: "string" } as const
 
 /** 状態の通知。実行時の依存を増やさないよう、Rpc.define は使わず値だけを書く。 */
 export const STATUS_RPC = {
-  id: "opencode-safety-plugin",
+  id: "agent-safety-plugin",
   methods: {},
   events: {
     changed: {

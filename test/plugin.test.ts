@@ -171,7 +171,7 @@ test("観察: 実行を待たせず変えず、終了時に記録を書き終え
   assert.equal(event.effect, "allow")
   assert.equal(event.message, undefined)
   await loaded.cleanup?.()
-  const entry = JSON.parse(await readFile(join(state, "opencode-safety-plugin", "audit.jsonl"), "utf8"))
+  const entry = JSON.parse(await readFile(join(state, "agent-safety-plugin", "audit.jsonl"), "utf8"))
   assert.deepEqual([entry.effect, entry.mode, entry.command], ["deny", "observe", undefined])
 })
 

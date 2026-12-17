@@ -17,7 +17,7 @@ function homeDirectory(): string {
 }
 
 export function auditPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env.XDG_STATE_HOME || join(homeDirectory(), ".local", "state"), "opencode-safety-plugin", "audit.jsonl")
+  return join(env.XDG_STATE_HOME || join(homeDirectory(), ".local", "state"), "agent-safety-plugin", "audit.jsonl")
 }
 
 export interface AuditEntry {
@@ -27,6 +27,8 @@ export interface AuditEntry {
   readonly model: string
   readonly original: string
   readonly elapsedMs: number
+  /** OpenCode以外から使ったときの、呼び出し元のCLI。 */
+  readonly host?: string
 }
 
 /** 監査記録。失敗しても審査の結果には影響させない。 */

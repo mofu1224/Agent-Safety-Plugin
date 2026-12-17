@@ -1,0 +1,12 @@
+{
+  "name": "agent-safety-plugin",
+  "owner": { "name": "mofu1224" },
+  "description": "コマンドの実行前に、選んだモデルで安全性を審査するプラグイン",
+  "plugins": [
+    {
+      "name": "agent-safety-plugin",
+      "source": "./",
+      "description": "コマンドの実行前に、選んだモデルで安全性を審査する"
+    }
+  ]
+}

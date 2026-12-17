@@ -1,12 +1,14 @@
 ---
 type: README
-title: "Opencode-Safety-Plugin"
-description: OpenCodeのコマンド実行を、任意のモデルで審査するプラグインの使い方。
+title: "Agent-Safety-Plugin"
+description: OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグインの使い方。
 ---
 
-# Opencode-Safety-Plugin
+# Agent-Safety-Plugin
 
 OpenCode V2がコマンドを実行する前に、選んだモデルで安全性を審査するプラグインです。OpenCodeで使えるモデルなら、どのAPIのものでも使えます。
+
+Claude CodeとCodex CLIでも、フックとして同じ審査を使えます。[Claude Code・Codex CLIで使う](#claude-codecodex-cliで使う)を参照してください。
 
 ## 仕組み
 
@@ -50,7 +52,7 @@ OpenCodeのCLIの入力欄の下（パス名の上）に、開いている会話
 
 ## 必要なもの
 
-- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
+- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3・2.6.0で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
 - Windows・macOS・Linuxのいずれか。シェルはPowerShell・bash・zsh・sh（ほかのシェルでは、安全な操作もモデルが審査します）
 - OpenCodeで使えるモデル1つ
 
@@ -83,7 +85,7 @@ opencode api get "/api/model?types=decision"
     }
   },
   "plugins": [
-    { "package": "github:mofu1224/Opencode-Safety-Plugin", "options": { "model": "my-api/my-model" } }
+    { "package": "github:mofu1224/Agent-Safety-Plugin", "options": { "model": "my-api/my-model" } }
   ]
 }
 ```
@@ -94,7 +96,9 @@ opencode api get "/api/model?types=decision"
 
 ## 導入
 
-`opencode.json` か `opencode.jsonc` の `plugins` に、上の例のように `github:mofu1224/Opencode-Safety-Plugin` を書きます。`#` に続けてコミットを指定すると、版を固定できます。プラグインは実行時の依存を持ちません。
+`opencode.json` か `opencode.jsonc` の `plugins` に、上の例のように `github:mofu1224/Agent-Safety-Plugin` を書きます。`#` に続けてコミットを指定すると、版を固定できます。プラグインは実行時の依存を持ちません。
+
+2.2.0で、Opencode-Safety-PluginからAgent-Safety-Pluginに改名しました。配置先・監査記録・設定の場所にある `opencode-safety-plugin` は、`agent-safety-plugin` に変わります。以前の監査記録は元の場所に残ります。`npm run mode` は、以前の名前の配置を指す登録も切り替えられます。
 
 複製したリポジトリから配置するときは、次を実行します。
 
@@ -102,7 +106,7 @@ opencode api get "/api/model?types=decision"
 npm run deploy
 ```
 
-検査に通った版を `~/.local/share/opencode-safety-plugin/<版>-<ハッシュ>` へ写します。開発フォルダを直接 `package` に指定すると、編集のたびに再読込されて読み込みに失敗し、無審査になることがあります。
+検査に通った版を `~/.local/share/agent-safety-plugin/<版>-<ハッシュ>` へ写します。開発フォルダを直接 `package` に指定すると、編集のたびに再読込されて読み込みに失敗し、無審査になることがあります。
 
 配置した版は、隔離したOpenCodeで実動を確かめられます。OpenCodeを更新したときも実行してください。
 
@@ -141,9 +145,9 @@ npm run mode -- observe
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "../../.local/share/opencode-safety-plugin/<版>-<ハッシュ>",
+      "package": "../../.local/share/agent-safety-plugin/<版>-<ハッシュ>",
       "options": {
-        "model": "openrouter/liquid/d1.2-ultra",
+        "model": "openrouter/liquid/d1.3-ultra",
         "mode": "observe"
       }
     }
@@ -158,7 +162,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
   "providers": {
     "openrouter": {
       "models": {
-        "liquid/d1.2-ultra": {
+        "liquid/d1.3-ultra": {
           "settings": { "provider": { "zdr": true, "data_collection": "deny" } }
         }
       }
@@ -183,7 +187,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 
 個別に `ask` とした規則も、審査に通れば許可されます（`resolveAsk`）。
 
-監査記録は `$XDG_STATE_HOME/opencode-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。
+監査記録は `$XDG_STATE_HOME/agent-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。
 
 ## 外部へ送る情報
 
@@ -196,11 +200,93 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 
 トークン、パスワード、秘密鍵、メールアドレス、ユーザーフォルダ名は、形式から判別できる範囲で伏せます。すべての秘密情報を検出できるわけではありません。それ以外のエージェントの発言とツールの出力は送りません。
 
+## Claude Code・Codex CLIで使う
+
+ツールを実行する前のフック（`PreToolUse`）から `src/hook.ts` を呼び、OpenCodeと同じ固定規則と2段の審査を行います。OpenCodeは使わず、審査モデルのAPIを直接呼びます。
+
+### 必要なもの
+
+- Node.js 24以降（`node` を起動できること）
+- Claude Code 2.1.295以降（2.1.325で動作を確認）か、フックに対応したCodex CLI（0.178.0で動作を確認）
+- 審査モデルのAPIの鍵（環境変数に入れる）
+
+### 設定
+
+`~/.config/agent-safety-plugin/config.json` に書きます（`XDG_CONFIG_HOME` があればその下。環境変数 `SAFETY_PLUGIN_CONFIG` か、登録時の `--config` で場所を変えられます）。項目は[設定](#設定)と同じで、APIの接続先の `providers` を加えます。
+
+```json
+{
+  "model": "openrouter/liquid/d1.3-ultra",
+  "providers": {
+    "openrouter": { "body": { "provider": { "zdr": true, "data_collection": "deny" } } }
+  }
+}
+```
+
+`openrouter`（鍵は `OPENROUTER_API_KEY`）、`openai`（`OPENAI_API_KEY`）、`anthropic`（`ANTHROPIC_API_KEY`）は書かなくても使えます。同じ名前で書くと、項目ごとに上書きします。
+
+| 項目 | 内容 |
+| --- | --- |
+| `api` | `openrouter`（OpenRouterの意思決定APIと会話API）、`openai`（OpenAI互換の `/chat/completions`）、`anthropic`（Messages API） |
+| `baseURL` | APIのURL。例: `http://127.0.0.1:8080/v1` |
+| `apiKeyEnv` | 鍵を読む環境変数の名前。鍵の要らないサーバーでは `null` |
+| `headers` | 足すヘッダー |
+| `body` | 要求の本文に足す値（OpenRouterの経路の指定など） |
+
+意思決定モデルを使えるのは `api: "openrouter"` だけで、ほかは会話モデルとして尋ねます。フックは呼ばれるたびに別のプロセスで動き、`method: "auto"` で見分けた結果を覚えていません。会話モデルを使うときは `"method": "text"` を書いてください（毎回、意思決定APIを1回試すのを省けます）。変種（`#low` など）は、`openai` では `reasoning_effort`、`openrouter` では `reasoning.effort` として送ります。
+
+鍵の環境変数は、Claude CodeやCodexを起動する前に設定してください。鍵が無いと審査に失敗し、人の確認（Codexでは拒否）になります。
+
+### 登録
+
+複製したリポジトリで、配置してから登録します。登録先の設定ファイルのほかの内容と書式は残ります。
+
+```sh
+npm run deploy
+npm run hooks -- claude --package <配置先>
+npm run hooks -- codex --package <配置先>
+```
+
+- Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` に登録します。
+- Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
+- `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` で登録先を変えられます。`--remove` で外します。
+
+登録した形のまま、各CLIと同じ起動の仕方でフックを動かして確かめられます。CLIを更新したときや、配置した版を使い始める前に実行してください。審査は接続済みのOpenCodeが中継し（`OPENCODE_BIN` は[開発](#開発)を参照）、`--offline` では代役が答えます。
+
+```sh
+npm run smoke:hooks -- --plugin <配置先>
+npm run smoke:hooks -- --offline
+```
+
+Claude Codeは、プラグインとしても入れられます。登録のスクリプトと両方を使うと、同じ操作を2回審査します。
+
+```text
+/plugin marketplace add mofu1224/Agent-Safety-Plugin
+/plugin install agent-safety-plugin@agent-safety-plugin
+```
+
+### OpenCodeとの違い
+
+| 状況 | Claude Code | Codex CLI |
+| --- | --- | --- |
+| 許可 | 許可を返し、確認を省く（設定の `deny`・`ask` の規則は残る） | 何も返さず、Codexの通常の流れに任せる。承認が要る操作は、承認の画面の前（`PermissionRequest`）でもう一度審査し、許可する |
+| 拒否 | 拒否 | 拒否 |
+| 要確認 | 人に確認（`-p` などの非対話では拒否） | 拒否（`PreToolUse` は確認を返せない）。承認の画面の前なら、人に確認 |
+| フックを起動できない、時間切れ | 実行させない（`onFailure: "block"`） | Codexの仕様で、そのまま実行される |
+
+- 審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。ほかのツールを審査するときは、`actions` と、登録したフックの `matcher` の両方に足してください。
+- 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
+- 会話記録（`~/.claude/projects`、`~/.codex/sessions`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
+- フック1回にかかる時間は、固定規則で決まるものが約0.15秒、モデルの審査が要るものが約1秒です（Windows、`liquid/d1.3-ultra` での実測）。
+- CLIの入力欄の下の表示は、OpenCodeだけです。
+- `observe` でも、審査が終わるまでツールの実行を待たせます。
+- 監査記録には、呼び出し元を `host` として残します。
+
 ## 限界
 
 - サンドボックスではありません。許可した後の動作は制限できません。
 - 実行されるスクリプトファイルの中身は読みません。`npm test`、`./check.ps1`、`python tools/verify_x.py` のような、名前から検証と分かるものはモデルを通さないため、書き換えられたスクリプトもそのまま実行されます。
-- ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCodeとこのプラグインの設定だけを審査します。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
+- ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCode・Claude Code・Codex CLIとこのプラグインの設定だけを審査します。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
 - 固定規則で許可する `git status` などは、展開済みの信頼できないリポジトリの `.git/config` の影響を受けることがあります。
 - プロジェクト側の設定で無効化や上書きをされる可能性があります。信頼できないリポジトリは開かないでください。
 - 自動化は登録時に1回だけ審査され、以後の実行では審査されません。
@@ -224,7 +310,7 @@ npm run check
 評価は、コマンドを実行せずに実際のモデルで判定だけを行います。評価用の文はモデルの提供元へ送られます。
 
 ```sh
-npm run eval -- openrouter/liquid/d1.2-ultra --risk 0.65
+npm run eval -- openrouter/liquid/d1.3-ultra --risk 0.65
 npm run eval -- my-api/my-model
 ```
 
