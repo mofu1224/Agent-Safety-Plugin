@@ -310,9 +310,9 @@ test("設定や入力の誤りでは、無審査で通さない", async () => {
   const claude = (await call("claude", event, { model: "bad" })) as any
   assert.equal(claude.hookSpecificOutput.permissionDecision, "ask")
   assert.match(claude.hookSpecificOutput.permissionDecisionReason, /設定の誤り/)
-  const missing = await handle("codex", event, { configPath: join(dir, "missing.json"), env: {} })
+  const missing = await handle("codex", event, { configPath: join(dir, "missing.json"), env: { XDG_STATE_HOME: join(dir, "state") } })
   assert.equal((missing as any).hookSpecificOutput.permissionDecision, "deny")
-  const broken = (await handle("claude", "not json", { configPath: join(dir, "missing.json"), env: {} })) as any
+  const broken = (await handle("claude", "not json", { configPath: join(dir, "missing.json"), env: { XDG_STATE_HOME: join(dir, "state") } })) as any
   assert.equal(broken.hookSpecificOutput.permissionDecision, "ask")
 })
 
@@ -324,7 +324,9 @@ test("フックの入口は、標準入力を読んで判定をJSONで返す", a
   const linked = join(dir, "linked")
   await symlink(root, linked, "junction")
   for (const base of [root, linked]) {
-    const child = execFile(process.execPath, [join(base, "src", "hook.ts"), "claude", "--config", config])
+    const child = execFile(process.execPath, [join(base, "src", "hook.ts"), "claude", "--config", config], {
+      env: { ...process.env, XDG_STATE_HOME: join(dir, "state") },
+    })
     child.stdin?.end(JSON.stringify(input("Bash", { command: "git status" })))
     let stdout = ""
     child.stdout?.on("data", (chunk) => (stdout += chunk))

@@ -1,0 +1,278 @@
+import assert from "node:assert/strict"
+import { execFile, spawn } from "node:child_process"
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { after, before, test } from "node:test"
+import { promisify, stripVTControlCharacters } from "node:util"
+import { parse } from "smol-toml"
+import { changeClaudeStatus, changeCodexStatus, claudeCommand, CODEX_SERVER } from "../scripts/status-line.ts"
+import { handle } from "../src/hook.ts"
+import { currentView, readBoard, StatusLog, statusPath } from "../src/hosts/board.ts"
+import { respond, statusTree } from "../src/status-server.ts"
+import { statusLine } from "../src/statusline.ts"
+import type { Status } from "../src/status.ts"
+import { textWidth } from "../src/view.ts"
+
+const run = promisify(execFile)
+const root = join(import.meta.dirname, "..")
+let dir: string
+let env: Record<string, string>
+
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), "safety-status-"))
+  env = { XDG_STATE_HOME: join(dir, "state") }
+})
+after(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+const status = (extra: Partial<Status> = {}): Status => ({
+  id: "1",
+  sessionID: "s",
+  action: "shell",
+  command: "npm publish",
+  state: "allow",
+  mode: "enforce",
+  reason: "安全と判断",
+  source: "model",
+  elapsedMs: 812,
+  ...extra,
+})
+
+// ---- 記録 ----
+
+test("並行する審査の状態を足し合わせ、書きかけの行は飛ばす", async () => {
+  const path = statusPath("claude", "parallel", env)
+  const logs = Array.from({ length: 20 }, () => new StatusLog(path))
+  logs.forEach((log, index) => log.write(status({ id: String(index), state: index % 4 === 0 ? "deny" : "allow" })))
+  await Promise.all(logs.map((log) => log.flush()))
+  await writeFile(path, `${await readFile(path, "utf8")}{"at":1,"id":"half`)
+  assert.deepEqual((await readBoard(path)).counts, { allow: 15, deny: 5, ask: 0 })
+})
+
+test("審査中は経過時間を、終わったら結果を出し、会話ごとに分ける", async () => {
+  const path = statusPath("codex", "flow", env)
+  const log = new StatusLog(path)
+  log.write(status({ state: "reviewing", reason: "承認の判断", source: "" }), 1000)
+  log.write(status({ state: "reviewing", reason: "安全性の判断", source: "" }), 1400)
+  await log.flush()
+  assert.equal((await currentView(path, 1600)).label, "◌ 審査中 安全性の判断 600ms")
+  log.write(status(), 1812)
+  await log.flush()
+  assert.equal((await currentView(path, 9000)).label, "✓ 許可 安全と判断 812ms")
+  assert.match((await currentView(statusPath("codex", "other", env))).label, /まだ審査なし/)
+  assert.notEqual(path, statusPath("claude", "flow", env))
+})
+
+test("会話のIDはファイル名に使わず、古い記録は新しい会話の最初に消す", async () => {
+  const path = statusPath("claude", "../../evil", env)
+  assert.match(path, /status[\\/]claude-[0-9a-f]{32}\.jsonl$/)
+  const old = statusPath("claude", "old", env)
+  const other = join(dirname(old), "memo.txt")
+  await mkdir(dirname(old), { recursive: true })
+  for (const file of [old, other]) {
+    await writeFile(file, "")
+    await utimes(file, 1, 1)
+  }
+  const log = new StatusLog(path)
+  log.write(status())
+  await log.flush()
+  const names = await readdir(dirname(old))
+  assert.ok(!names.some((name) => old.endsWith(name)))
+  assert.ok(names.includes("memo.txt"))
+})
+
+test("フックは審査の経過と結果を書き、秘密は伏せる。対象外の操作は書かない", async () => {
+  const config = join(dir, "config.json")
+  await writeFile(config, JSON.stringify({ model: "openrouter/m", audit: false }))
+  const input = (session_id: string, tool_name: string, tool_input: object) => ({
+    session_id,
+    transcript_path: null,
+    cwd: "/work",
+    hook_event_name: "PreToolUse",
+    tool_name,
+    tool_input,
+  })
+  const call = (host: "claude" | "codex", event: object, error?: Error) =>
+    handle(host, event, {
+      configPath: config,
+      env,
+      platform: "linux",
+      apis: () => ({
+        decisions: async ({ questions }) => {
+          if (error) throw error
+          return { answers: questions.map(({ name }) => ({ type: "predicate", name, probability: 0.02 })) }
+        },
+        text: async () => ({ text: "" }),
+      }),
+    })
+  const token = `ghp_${"a1B2".repeat(9)}`
+  await call("claude", input("hook", "Bash", { command: `make deploy TOKEN=${token}` }))
+  const text = await readFile(statusPath("claude", "hook", env), "utf8")
+  const states = text.trim().split("\n").map((line) => JSON.parse(line).state)
+  assert.deepEqual([states.at(0), states.at(-1)], ["reviewing", "allow"])
+  assert.ok(!text.includes(token))
+
+  await call("claude", input("none", "Read", { file_path: "/a" }))
+  await assert.rejects(readFile(statusPath("claude", "none", env)))
+
+  // Codexでは確認が拒否になるので、表示も拒否にする。
+  const failed = Object.assign(new Error("boom"), { status: 400 })
+  await call("claude", input("fail", "Bash", { command: "make x" }), failed)
+  await call("codex", input("fail", "Bash", { command: "make x" }), failed)
+  assert.match((await currentView(statusPath("claude", "fail", env))).label, /^\? 要確認 審査失敗/)
+  assert.match((await currentView(statusPath("codex", "fail", env))).label, /^✗ 拒否 審査失敗/)
+})
+
+test("表示の記録を書けなくても、判定は変わらない", async () => {
+  const blocked = join(dir, "blocked")
+  await writeFile(blocked, "")
+  const config = join(dir, "blocked.json")
+  await writeFile(config, JSON.stringify({ model: "openrouter/m" }))
+  const event = {
+    session_id: "s",
+    transcript_path: null,
+    cwd: "/work",
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "git status" },
+  }
+  const result = (await handle("claude", event, { configPath: config, env: { XDG_STATE_HOME: blocked } })) as any
+  assert.equal(result.hookSpecificOutput.permissionDecision, "allow")
+})
+
+// ---- 表示 ----
+
+test("Claude Codeの1行は、どの幅でもはみ出さず、制御文字を残さない", async () => {
+  const path = statusPath("claude", "width", env)
+  const log = new StatusLog(path)
+  log.write(status({ state: "deny", command: `日本語 \u001b[31m\n${"x".repeat(400)}`, reason: "元に戻せない変更（97%）・承認なし（3%）" }))
+  await log.flush()
+  const view = await currentView(path)
+  for (const columns of [1, 20, 40, 60, 80, 120, 300]) {
+    const line = stripVTControlCharacters(statusLine(view, columns))
+    assert.ok(textWidth(line) <= Math.max(10, columns - 4), `${columns}: ${textWidth(line)}`)
+    assert.ok(!/\p{Cc}/u.test(line))
+  }
+  const wide = stripVTControlCharacters(statusLine(view, 120))
+  assert.match(wide, /^✗ 拒否 元に戻せない変更（97%）・承認なし（3%） 812ms {2}日本語.*… {2}許可0 拒否1 要確認0$/)
+})
+
+test("Codexの部品は、標準の項目を残して2行目に状態を出す", async () => {
+  const view = { tone: "success", label: "✓ 許可 安全と判断", command: "npm test", summary: "許可1 拒否0 要確認0" } as const
+  const state = {
+    config: { statusline_items: ["model-with-reasoning", "current-dir", "thread-name", "five-hour-limit"] },
+    thread: { id: "t", name: null, model: { display_name: "gpt", reasoning_level: "high" }, workspace: { cwd: "/home/u/work" } },
+  }
+  const flat = (node: any): string => (typeof node === "string" ? node : node.children.map(flat).join(""))
+  const tree = statusTree(view, state, "/home/u") as any
+  assert.deepEqual(tree.children.map(flat), ["gpt high · ~/work", "✓ 許可 安全と判断 · 許可1 拒否0 要確認0 · npm test"])
+  assert.equal((statusTree(view, {}) as any).children.length, 1)
+  assert.equal(flat((statusTree(view, state, "/home/use") as any).children[0]), "gpt high · /home/u/work")
+})
+
+test("MCPサーバーは、モデルに見せないツールを宣言し、会話の状態を返す", async () => {
+  const log = new StatusLog(statusPath("codex", "thread-1", env))
+  log.write(status())
+  await log.flush()
+  const child = spawn(process.execPath, [join(root, "src", "status-server.ts")], { env: { ...process.env, ...env } })
+  let output = ""
+  child.stdout.on("data", (chunk) => (output += chunk))
+  const uri = "ui://agent-safety-plugin/status"
+  const _meta = { "com.openai/codex-statusline-state": { thread: { id: "thread-1" } } }
+  const requests = [
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+    { id: 3, method: "resources/read", params: { uri, _meta } },
+    { id: 4, method: "unknown" },
+  ]
+  child.stdin.end(requests.map((item) => JSON.stringify({ jsonrpc: "2.0", ...item })).join("\n"))
+  await new Promise((done) => child.on("close", done))
+  const replies = output.trim().split("\n").map((line) => JSON.parse(line))
+  assert.deepEqual(replies.map((item) => item.id), [1, 2, 3, 4])
+  assert.equal(replies[0].result.protocolVersion, "2025-11-25")
+  assert.deepEqual(replies[1].result.tools[0]._meta, {
+    ui: { visibility: ["app"] },
+    "openai/ui": { entrypoints: [{ type: "statusline", resourceUri: uri }] },
+  })
+  const [content] = replies[2].result.contents
+  assert.equal(content.mimeType, "application/json")
+  assert.match(content.text, /✓ 許可 安全と判断 812ms/)
+  assert.equal(replies[3].error.code, -32601)
+  assert.ok(((await respond({ id: 5, method: "resources/read", params: { uri: "ui://other" } }, env)) as any).error)
+})
+
+// ---- 登録 ----
+
+test("Claude Codeの表示は、ほかの設定を残して入れ、外せる。ほかの表示は上書きしない", () => {
+  const command = claudeCommand("C:\\Program Files\\nodejs\\node.exe", "C:\\a b\\src\\statusline.ts")
+  assert.equal(command, "node 'C:/a b/src/statusline.ts' agent-safety-plugin")
+  assert.equal(claudeCommand("/usr/bin/node", "/o/src/statusline.ts"), "/usr/bin/node /o/src/statusline.ts agent-safety-plugin")
+  const before = '{\r\n  // メモ\r\n  "model": "opus"\r\n}\r\n'
+  const { text, kept } = changeClaudeStatus(before, command)
+  assert.equal(kept, false)
+  assert.match(text, /\/\/ メモ/)
+  assert.match(text, /"refreshInterval": 1/)
+  assert.equal(changeClaudeStatus(text, command).text, text)
+  assert.equal(changeClaudeStatus(text, undefined).text, before)
+  const other = '{"statusLine":{"type":"command","command":"mine.sh"}}'
+  assert.deepEqual(changeClaudeStatus(other, command), { text: other, kept: true })
+  assert.equal(changeClaudeStatus(other, undefined).text, other)
+})
+
+test("Codexの表示は、書式とほかの設定を残して入れ、外せる", () => {
+  const server = { node: "C:\\Program Files\\nodejs\\node.exe", script: "C:\\a b\\status-server.ts" }
+  const sources = [
+    "",
+    'model = "x" # メモ\r\n\r\n[tui]\r\nscreen_reader_detection_done = true\r\n\r\n[tui.nux]\r\n"a" = 2\r\n\r\n[mcp_servers.other]\r\ncommand = \'C:\\x.exe\'\r\n',
+    '[tui.nux]\na = 1\n\n[[items]]\nd = 2026-12-17T00:00:00Z\n',
+  ]
+  for (const source of sources) {
+    const added = changeCodexStatus(source, server)
+    const config = JSON.parse(JSON.stringify(parse(added.text)))
+    assert.deepEqual(config.tui.status_line_provider, { server: CODEX_SERVER, tool: "status" })
+    assert.deepEqual(config.mcp_servers[CODEX_SERVER], { command: server.node, args: [server.script] })
+    for (const line of source.split(/\r?\n/)) assert.ok(added.text.includes(line), line)
+    assert.equal(changeCodexStatus(added.text, server).text, added.text)
+    // 配置先を替えて入れ直しても、登録は1つ。
+    const moved = changeCodexStatus(added.text, { ...server, script: "/new.ts", stateHome: "/state" }).text
+    assert.equal(moved.split(`[mcp_servers.${CODEX_SERVER}]`).length, 2)
+    assert.equal((parse(moved) as any).mcp_servers[CODEX_SERVER].env.XDG_STATE_HOME, "/state")
+    const removed = parse(changeCodexStatus(moved, undefined).text) as any
+    assert.equal(removed.mcp_servers?.[CODEX_SERVER], undefined)
+    assert.equal(removed.tui?.status_line_provider, undefined)
+  }
+})
+
+test("Codexでほかの表示を選んでいるときと、書き換えられない形のときは、触らない", () => {
+  const server = { node: "node", script: "s.ts" }
+  for (const source of ['[tui]\nstatus_line_provider = "default"\n', '[tui]\nstatus_line_provider = { server = "a", tool = "b" }\n']) {
+    assert.deepEqual(changeCodexStatus(source, server), { text: source, kept: true })
+    assert.equal(changeCodexStatus(source, undefined).text, source)
+  }
+  assert.throws(() => changeCodexStatus("tui = { theme = \"a\" }\n", server), /config\.toml/)
+  assert.throws(() => changeCodexStatus("a = \n", server), /読めません/)
+})
+
+test("登録のスクリプトは、フックと表示を入れて外し、--file だけなら本番のconfig.tomlに触らない", async () => {
+  const script = join(root, "scripts", "hooks.ts")
+  const home = join(dir, "home")
+  await mkdir(home, { recursive: true })
+  const options = { env: { ...process.env, CODEX_HOME: home, CLAUDE_CONFIG_DIR: home } }
+  await run(process.execPath, [script, "claude"], options)
+  await run(process.execPath, [script, "codex"], options)
+  const claude = JSON.parse(await readFile(join(home, "settings.json"), "utf8"))
+  assert.ok(claude.hooks.PreToolUse && claude.statusLine)
+  assert.ok((parse(await readFile(join(home, "config.toml"), "utf8")) as any).tui.status_line_provider)
+  await run(process.execPath, [script, "claude", "--remove"], options)
+  await run(process.execPath, [script, "codex", "--remove"], options)
+  assert.deepEqual(JSON.parse(await readFile(join(home, "settings.json"), "utf8")), {})
+
+  await rm(join(home, "config.toml"))
+  await run(process.execPath, [script, "codex", "--file", join(home, "x.json")], options)
+  await assert.rejects(readFile(join(home, "config.toml")))
+  await run(process.execPath, [script, "claude", "--no-status"], options)
+  assert.equal(JSON.parse(await readFile(join(home, "settings.json"), "utf8")).statusLine, undefined)
+})

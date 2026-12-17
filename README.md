@@ -249,7 +249,8 @@ npm run hooks -- codex --package <配置先>
 
 - Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` に登録します。
 - Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
-- `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` で登録先を変えられます。`--remove` で外します。
+- 同時に、[審査の状態の表示](#審査の状態の表示)も登録します。要らないときは `--no-status` を付けます。
+- `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` でフックの登録先を、`--status-file <設定ファイル>` で表示の登録先を変えられます。`--remove` で外します。
 
 登録した形のまま、各CLIと同じ起動の仕方でフックを動かして確かめられます。CLIを更新したときや、配置した版を使い始める前に実行してください。審査は接続済みのOpenCodeが中継し（`OPENCODE_BIN` は[開発](#開発)を参照）、`--offline` では代役が答えます。
 
@@ -265,6 +266,28 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 /plugin install agent-safety-plugin@agent-safety-plugin
 ```
 
+### 審査の状態の表示
+
+入力欄の下に、開いている会話の審査の状態を常に出します。内容はOpenCodeの表示と同じで、状態・理由・時間、コマンド、会話の中での件数です。
+
+```text
+✓ 許可 安全と判断 812ms  npm publish --dry-run                許可12 拒否1 要確認0
+```
+
+| | Claude Code | Codex CLI |
+| --- | --- | --- |
+| しくみ | `~/.claude/settings.json` の `statusLine` | `~/.codex/config.toml` の `[tui] status_line_provider` と、表示用のMCPサーバー `agent-safety-status`（0.178.0で動作を確認） |
+| 更新 | 約1秒ごとと、会話が進んだとき | 約1秒ごと |
+| 標準の表示 | 残る（一部の操作のヒントは消える） | 置き換わるため、1行目に選んである項目を出し直す |
+
+- すでにほかの `statusLine` や `status_line_provider` を設定していると、上書きせず、フックだけを登録します。
+- 更新が約1秒ごとなので、短い審査では「審査中」が出ないまま結果になることがあります。審査している間は、各CLIもフックの実行中の表示を出します。
+- 「まだ審査なし」は、この会話で審査の記録がないことだけを表します。Codexでフックを信頼していないときも、この表示のままです。
+- Codexで出し直せる項目は、`model`・`model-with-reasoning`・`reasoning`・`current-dir`・`run-state`・`permissions`・`context-used`・`context-remaining`・`codex-version`・`thread-id`・`thread-name` です。ほかの項目は出ません。
+- Codexの件数は審査の回数です。承認が要る操作は、実行の前と承認の画面の前の2回数えます。
+- 表示のために、秘匿処理をしたコマンド（300文字まで）と結果を `~/.local/state/agent-safety-plugin/status` に書きます。`auditCommands` が `false` でも書きます。3日間更新のない記録は消します。
+- Claude Codeをプラグインとして入れたときは、表示は登録されません。`statusLine` に `{ "type": "command", "command": "node <配置先>/src/statusline.ts", "refreshInterval": 1 }` を書いてください（パスの区切りは `/`）。
+
 ### OpenCodeとの違い
 
 | 状況 | Claude Code | Codex CLI |
@@ -278,7 +301,6 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 - 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
 - 会話記録（`~/.claude/projects`、`~/.codex/sessions`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
 - フック1回にかかる時間は、固定規則で決まるものが約0.15秒、モデルの審査が要るものが約1秒です（Windows、`liquid/d1.3-ultra` での実測）。
-- CLIの入力欄の下の表示は、OpenCodeだけです。
 - `observe` でも、審査が終わるまでツールの実行を待たせます。
 - 監査記録には、呼び出し元を `host` として残します。
 

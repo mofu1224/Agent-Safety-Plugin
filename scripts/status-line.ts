@@ -1,0 +1,131 @@
+/**
+ * 審査の状態の表示を、Claude Code（settings.json の statusLine）とCodex（config.toml の [tui] status_line_provider）に登録する。
+ * ほかの表示を選んでいる人の設定は上書きしない。
+ */
+import { isDeepStrictEqual } from "node:util"
+import { applyEdits, modify, parse as parseJson, type ParseError } from "jsonc-parser"
+import { parse as parseToml } from "smol-toml"
+import { TOOL } from "../src/status-server.ts"
+
+export interface StatusChange {
+  readonly text: string
+  /** 利用者がほかの表示を選んでいたので、登録しなかった。 */
+  readonly kept: boolean
+}
+
+/** 登録の入れ替えと削除に使う目印。プログラムは読まない。 */
+const MARK = "agent-safety-plugin"
+export const CODEX_SERVER = "agent-safety-status"
+
+type Json = Record<string, unknown>
+const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value)
+const record = (value: unknown): Json => (isRecord(value) ? value : {})
+
+/**
+ * Claude Codeの statusLine のコマンド。WindowsではGit Bash（なければPowerShell）で動くので、
+ * どちらでも同じ意味になる書き方にする（区切りは /、空白などは一重引用符で囲む）。
+ */
+export function claudeCommand(node: string, script: string): string {
+  const slashed = (path: string) => path.replaceAll("\\", "/")
+  const plain = (path: string) => /^[\w./:@+-]+$/.test(path)
+  if (script.includes("'")) throw new Error("配置先のパスに ' があるため、表示を登録できません")
+  // 引用符で囲んだ文字列は、PowerShellではコマンドにならない。囲む必要があるなら PATH の node を使う。
+  const program = plain(slashed(node)) ? slashed(node) : "node"
+  return `${program} ${plain(slashed(script)) ? slashed(script) : `'${slashed(script)}'`} ${MARK}`
+}
+
+/** command が undefined なら外す。 */
+export function changeClaudeStatus(original: string, command: string | undefined): StatusChange {
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
+  const text = original.slice(bom.length).trim() === "" ? "{}" : original.slice(bom.length)
+  const errors: ParseError[] = []
+  const settings: unknown = parseJson(text, errors, { allowTrailingComma: true })
+  if (errors.length > 0 || !isRecord(settings)) throw new Error("設定ファイルを読めません（JSON・JSONCの誤り）")
+  const current = settings.statusLine
+  const ours = new RegExp(`statusline\\.ts'? ${MARK}$`).test(String(record(current).command))
+  if (current !== undefined && !ours) return { text: original, kept: command !== undefined }
+  if (command === undefined && current === undefined) return { text: original, kept: false }
+  const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "
+  const formattingOptions = {
+    insertSpaces: !indent.startsWith("\t"),
+    tabSize: indent.startsWith("\t") ? 1 : indent.length,
+    eol: text.includes("\r\n") ? "\r\n" : "\n",
+  }
+  // 審査の経過も見えるよう、1秒ごとに読み直す。
+  const value = command === undefined ? undefined : { type: "command", command, refreshInterval: 1 }
+  if (isDeepStrictEqual(current, value)) return { text: original, kept: false }
+  return { text: bom + applyEdits(text, modify(text, ["statusLine"], value, { formattingOptions })), kept: false }
+}
+
+export interface CodexServer {
+  readonly node: string
+  readonly script: string
+  /** CodexはMCPサーバーに環境変数を渡さないので、記録の場所を変えているときだけ書く。 */
+  readonly stateHome?: string | undefined
+}
+
+/** server が undefined なら外す。書式とコメントを残すため、文字列のまま書き換え、結果を解析して確かめる。 */
+export function changeCodexStatus(original: string, server: CodexServer | undefined): StatusChange {
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
+  const eol = original.includes("\r\n") ? "\r\n" : "\n"
+  const read = (text: string): Json => {
+    try {
+      return parseToml(text) as Json
+    } catch (error) {
+      throw new Error(`config.toml を読めません: ${String((error as Error).message).split("\n")[0]}`)
+    }
+  }
+  const source = original.slice(bom.length)
+  const before = read(source)
+  const selected = record(before.tui).status_line_provider
+  if (server && selected !== undefined && record(selected).server !== CODEX_SERVER) return { text: original, kept: true }
+
+  let lines = source.split(/\r?\n/)
+  const header = `[mcp_servers.${CODEX_SERVER}]`
+  const start = lines.findIndex((line) => line.trim() === header)
+  if (start >= 0) {
+    const next = lines.findIndex((line, index) => index > start && /^\s*\[/.test(line))
+    const end = next < 0 ? lines.length : next
+    // 登録のときに前へ入れた空行も外す。
+    const from = start > 0 && lines[start - 1]?.trim() === "" ? start - 1 : start
+    const tail = lines.slice(end)
+    lines = [...lines.slice(0, from), ...(tail.length > 0 ? ["", ...tail] : [""])]
+  }
+  lines = lines.filter((line) => !(line.trim().startsWith("status_line_provider") && line.includes(`"${CODEX_SERVER}"`)))
+
+  if (server) {
+    const value = (text: string) => JSON.stringify(text)
+    const provider = `status_line_provider = { server = ${value(CODEX_SERVER)}, tool = ${value(TOOL)} }`
+    const tui = lines.findIndex((line) => /^\s*\[\s*tui\s*\]\s*(#.*)?$/.test(line))
+    if (tui >= 0) lines.splice(tui + 1, 0, provider)
+    while (lines.length > 0 && lines.at(-1)?.trim() === "") lines.pop()
+    if (tui < 0) lines.push(...(lines.length > 0 ? [""] : []), "[tui]", provider)
+    lines.push("", header, `command = ${value(server.node)}`, `args = [${value(server.script)}]`)
+    if (server.stateHome) lines.push(`env = { XDG_STATE_HOME = ${value(server.stateHome)} }`)
+    lines.push("")
+  }
+
+  const text = lines.join(eol)
+  const after = read(text)
+  if (!isDeepStrictEqual(without(after), without(before)))
+    throw new Error("config.toml のほかの設定に影響する形なので、書き換えませんでした。手動で登録してください")
+  const registered = record(record(after.mcp_servers)[CODEX_SERVER]).command
+  const chosen = record(record(after.tui).status_line_provider).server
+  if (server ? registered !== server.node || chosen !== CODEX_SERVER : registered !== undefined || chosen === CODEX_SERVER)
+    throw new Error("config.toml の形を判別できません。手動で変更してください")
+  return { text: isDeepStrictEqual(after, before) ? original : bom + text, kept: false }
+}
+
+/** このプラグインの登録を除いた設定。空になった表は、無いものとして比べる。 */
+function without(config: Json): Json {
+  const servers = { ...record(config.mcp_servers) }
+  delete servers[CODEX_SERVER]
+  const tui = { ...record(config.tui) }
+  if (record(tui.status_line_provider).server === CODEX_SERVER) delete tui.status_line_provider
+  const { mcp_servers: _servers, tui: _tui, ...rest } = config
+  return {
+    ...rest,
+    ...(Object.keys(servers).length > 0 ? { mcp_servers: servers } : {}),
+    ...(Object.keys(tui).length > 0 ? { tui } : {}),
+  }
+}

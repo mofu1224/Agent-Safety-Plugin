@@ -7,18 +7,20 @@
  * 審査の中身（固定規則と2段の審査）はOpenCodeのプラグインと同じ。モデルのAPIは直接呼ぶ。
  * どの失敗でも、無審査で通す答えは返さない。
  */
-import { realpathSync } from "node:fs"
+import { randomUUID } from "node:crypto"
 import { performance } from "node:perf_hooks"
-import { fileURLToPath, pathToFileURL } from "node:url"
 import { Audit, auditPath } from "./audit.ts"
 import { DEFAULT_ACTIONS, matchesAction, parseConfig } from "./config.ts"
 import { redact } from "./redact.ts"
-import { describe, explain, failure, message, review, type ReviewDeps } from "./review.ts"
+import { describe, explain, failure, message, review, STAGE_LABELS, type ReviewDeps } from "./review.ts"
 import { isProtectedPath } from "./safe/sensitive.ts"
+import { oneLine, type Status } from "./status.ts"
 import { textDecisions } from "./text.ts"
 import type { Effect } from "./types.ts"
 import { directApis, type DirectApis } from "./hosts/api.ts"
+import { StatusLog, statusPath } from "./hosts/board.ts"
 import { HOSTS, readHookInput, toTarget, type Host, type HookInput, type Target } from "./hosts/input.ts"
+import { isMain } from "./hosts/main.ts"
 import { configPath, loadSettings } from "./hosts/settings.ts"
 import { transcriptReader } from "./hosts/transcript.ts"
 
@@ -38,6 +40,13 @@ const isTarget = (actions: readonly string[], target: Target) =>
   // 通常の編集は審査しない。
   (target.operation.action !== "edit" || target.resources.some(isProtectedPath))
 
+/** 画面に出すコマンドの元にする長さ。 */
+const DISPLAY_SOURCE = 2000
+
+/** 画面に出す状態。Codexの PreToolUse は確認を返せず拒否になるので、実際の結果に合わせる。 */
+const shown = (host: Host, event: string, effect: Effect): Effect =>
+  host === "codex" && event === "PreToolUse" && effect === "ask" ? "deny" : effect
+
 /** 1回のフックの呼び出しを処理する。例外は投げない。 */
 export async function handle(host: Host, raw: unknown, options: HookOptions = {}): Promise<HookOutput> {
   const env = options.env ?? process.env
@@ -48,17 +57,38 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     return respond(host, "PreToolUse", "ask", failure(describe(error)).reason)
   }
   const event = input.hook_event_name
+  const start = performance.now()
+  const log = new StatusLog(statusPath(host, input.session_id, env))
+  let base: Pick<Status, "id" | "sessionID" | "action" | "command" | "mode"> | undefined
+  const notify = (state: Status["state"], reason: string, source: Status["source"]) => {
+    if (base) log.write({ ...base, state, reason: oneLine(reason), source, elapsedMs: Math.round(performance.now() - start) })
+  }
+  /** 審査できなかったとき。 */
+  const fail = (reason: string) => {
+    const verdict = failure(reason)
+    notify(shown(host, event, "ask"), verdict.reason, verdict.source)
+    return respond(host, event, "ask", verdict.reason)
+  }
   try {
     const target = toTarget(host, input, options.platform)
+    const { operation } = target
+    base = {
+      id: randomUUID(),
+      sessionID: input.session_id,
+      action: operation.action,
+      command: oneLine(redact(operation.content.slice(0, DISPLAY_SOURCE))),
+      mode: "enforce",
+    }
     const loaded = await loadSettings(options.configPath ?? configPath(env))
     const parsed = loaded.ok ? parseConfig(loaded.settings.options) : ({ ok: false, error: loaded.error } as const)
     if (!parsed.ok) {
       // 設定の誤りでも、対象の操作は無審査で通さない。
       if (!isTarget(DEFAULT_ACTIONS, target)) return undefined
-      return respond(host, event, "ask", failure(`設定の誤り（${parsed.error}）`).reason)
+      return fail(`設定の誤り（${parsed.error}）`)
     }
     const { config } = parsed
     if (!isTarget(config.actions, target) || !loaded.ok) return undefined
+    base = { ...base, mode: config.mode }
 
     const apis = (options.apis ?? ((providers) => directApis(providers, env)))(loaded.settings.providers)
     const deps: ReviewDeps = {
@@ -68,13 +98,13 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       text: textDecisions(apis.text),
       sessions: transcriptReader(host, input.transcript_path),
     }
-    const start = performance.now()
-    const verdict = await review(deps, input.session_id, target.operation)
+    const verdict = await review(deps, input.session_id, operation, (stage) => notify("reviewing", STAGE_LABELS[stage], ""))
     const elapsedMs = Math.round(performance.now() - start)
+    notify(config.mode === "observe" ? verdict.effect : shown(host, event, verdict.effect), explain(verdict), verdict.source)
     if (config.audit)
       await new Audit(auditPath(env), config.auditCommands)
         .write({
-          operation: target.operation,
+          operation,
           verdict,
           mode: config.mode,
           model: modelName(config.model),
@@ -88,7 +118,9 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     if (verdict.effect === "allow" && !config.resolveAsk) return undefined
     return respond(host, event, verdict.effect, explain(verdict))
   } catch (error) {
-    return respond(host, event, "ask", failure(describe(error)).reason)
+    return fail(describe(error))
+  } finally {
+    await log.flush()
   }
 }
 
@@ -159,21 +191,7 @@ async function main(argv: readonly string[]): Promise<void> {
   if (output) process.stdout.write(`${JSON.stringify(output)}\n`)
 }
 
-/**
- * 直接起動されたか。Nodeは起動したスクリプトをリンク先の実パスで読み込むので、実パス同士で比べる
- * （macOSの /var → /private/var など、リンクを経由した配置で判定を返さずに終わらないように）。
- */
-function isMain(): boolean {
-  const entry = process.argv[1]
-  if (!entry) return false
-  try {
-    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
-  } catch {
-    return import.meta.url === pathToFileURL(entry).href
-  }
-}
-
-if (isMain()) {
+if (isMain(import.meta.url)) {
   await main(process.argv.slice(2)).catch((error: unknown) => {
     // ここまで来ることはないはずだが、来ても無審査では通さない。
     process.stderr.write(`[agent-safety-plugin] ${redact(describe(error))}\n`)

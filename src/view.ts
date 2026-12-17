@@ -121,12 +121,19 @@ export function tint(color: Rgb, background: Rgb, mode: "dark" | "light", streng
       .padStart(2, "0")
   return `#${mix(base.r, color.r)}${mix(base.g, color.g)}${mix(base.b, color.b)}`
 }
-/** 表示幅に収める。全角は2桁として数える。 */
+const charWidth = (char: string) =>
+  /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠￠-￦]|\p{Extended_Pictographic}/u.test(char) ? 2 : 1
+
+/** 表示幅。全角は2桁として数える。 */
+export const textWidth = (value: string) => [...value].reduce((sum, char) => sum + charWidth(char), 0)
+
+/** 表示幅に収める。 */
 export function fit(value: string, width: number): string {
+  if (textWidth(value) <= width) return value
   let used = 0
   let output = ""
   for (const char of value) {
-    const size = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠￠-￦]|\p{Extended_Pictographic}/u.test(char) ? 2 : 1
+    const size = charWidth(char)
     if (used + size > width - 1) return width > 0 ? `${output}…` : ""
     used += size
     output += char
