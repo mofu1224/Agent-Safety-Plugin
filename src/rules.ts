@@ -2,11 +2,14 @@ import { isSafeMcp } from "./safe/mcp.ts"
 import { isSafeShell } from "./safe/shell.ts"
 import type { Operation, Verdict } from "./types.ts"
 
-/** 起動元が何であっても実行させない操作。断片の先頭だけを見る（文字列としての言及を誤検出しない）。 */
+/**
+ * 起動元が何であっても実行させない操作。断片の先頭だけを見る（文字列としての言及を誤検出しない）。
+ * 先読みは先頭の決まった位置で1回だけ行い、長い入力でも時間が入力の長さに比例するようにする。
+ */
 const FORBIDDEN: readonly { readonly pattern: RegExp; readonly reason: string }[] = [
   {
     pattern:
-      /^(sudo\s+)?rm\s+(?=.*(-\w*r|--recursive))(.*\s)?["']?(\/|\/\*|~\/?|\$home\/?|\/(bin|boot|dev|etc|home|lib|usr|var|users|system)\/?)["']?(\s|$)/i,
+      /^(sudo\s+)?rm\s(?=.*(-\w*r|--recursive))(.*\s)?["']?(\/|\/\*|~\/?|\$home\/?|\/(bin|boot|dev|etc|home|lib|usr|var|users|system)\/?)["']?(\s|$)/i,
     reason: "システムまたはホーム全体の削除",
   },
   {

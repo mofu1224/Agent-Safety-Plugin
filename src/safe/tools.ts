@@ -20,6 +20,14 @@ const starts =
     })
   }
 
+/**
+ * 接続先・認証情報・設定ファイルを差し替えるオプション（kubectl・helm）。
+ * 固定の接続先への読み取りでも、別の相手に認証情報を送ったり、書き出したりできる。
+ */
+const noKubeOverride = except(
+  /^(-s|--server|--kubeconfig|--token|--kube-|--context|--cluster|--user|--username|--password|--as(=|$|-)|--certificate-authority|--client-|--insecure-skip-tls-verify|--tls-server-name|--profile|--cache-dir|--registry-config|--repository-config|--repository-cache|--burst-limit|--qps|--plugins?)/i,
+)
+
 /** 使い方の表示。 */
 const help: Check = (args) =>
   args.length >= 1 &&
@@ -202,19 +210,25 @@ const rows: readonly (readonly [string, Check])[] = [
   ],
   [
     "kubectl",
-    either(
-      exact("version --client", "config current-context", "cluster-info"),
-      sub({
-        get: except(/^(-o|--output)|secret/i),
-        describe: except(/secret/i),
-        logs: any,
-        "api-resources": any,
-        explain: any,
-        top: any,
-      }),
-    ),
+    (args) =>
+      noKubeOverride(args) &&
+      either(
+        exact("version --client", "config current-context", "cluster-info"),
+        sub({
+          get: except(/^(-o|--output|--template|--raw)|secret/i),
+          describe: except(/secret/i),
+          logs: any,
+          "api-resources": any,
+          explain: any,
+          top: any,
+        }),
+      )(args),
   ],
-  ["helm", sub({ list: any, status: any, history: any, search: any, version: any, lint: any })],
+  [
+    "helm",
+    (args) =>
+      noKubeOverride(args) && sub({ list: any, status: any, history: any, search: any, version: any, lint: any })(args),
+  ],
   [
     "terraform tofu",
     sub({

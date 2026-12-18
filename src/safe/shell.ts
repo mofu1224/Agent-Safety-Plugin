@@ -42,9 +42,11 @@ const powershellCheck =
         : original
     if (tokens.some(({ value, quoted, dynamic }) => !quoted && !dynamic && VARIABLE_OUTPUT.test(value)))
       return undefined
-    if (!checkCommand(tokens, allowed)) return undefined
     const [head, ...args] = tokens
     const name = head?.value ?? ""
+    // Windows PowerShell 5.1 では sc は Set-Content の別名。サービスの照会は sc.exe と書いたものだけ。
+    if (/^sc$/i.test(name)) return undefined
+    if (!checkCommand(tokens, allowed)) return undefined
     if (CONTENT_READER.test(name)) {
       // 中身を読む対象が、秘密のファイルではないと分かるときだけ。
       if (args.some(({ dynamic, path, value }) => dynamic && !path && value !== "{block}")) return undefined
@@ -103,6 +105,8 @@ function isSafeSsh(args: readonly Token[]): boolean {
   if (!/^[A-Za-z][\w-]*$/.test(host.value)) return false
   // 接続先の既定のシェルが不明なので、引用符と区切りが混ざるものは解釈が分かれる。
   const inner = command.value
+  // 接続先が Windows の cmd.exe なら、%VAR% は環境変数に、^ はエスケープになる。
+  if (/[%^]/.test(inner)) return false
   // 二重引用符の中は、どのシェルでも同じ意味になる文字だけ。
   const remote =
     /^(?:powershell|pwsh)(?:\.exe)?(?: -(?:NoProfile|NonInteractive|NoLogo))* -(?:Command|c) "([^"$`%^&<>!]+)"$/i.exec(
@@ -150,15 +154,24 @@ function isSafeCmd(args: readonly Token[], allowed: ReadonlySet<string>): boolea
   )
 }
 
-/** 設定の safeCommands と一致するか。末尾の ` *` は、記号を含まない任意の引数を表す。 */
+/**
+ * 末尾の ` *` に当てはめてよい引数。記号・ワイルドカードを含まず、オプション（- で始まる）でも、
+ * 作業場所の外を指すパス（..・絶対パス・ドライブ・UNC・~）でもないもの。
+ */
+const isPlainArgument = ({ value, glob }: Token): boolean =>
+  !glob &&
+  !/[&|<>^%!"`;$\n*?[]/.test(value) &&
+  !value.startsWith("-") &&
+  !/^[\\/~]|^[A-Za-z]:|(^|[\\/])\.\.([\\/]|$)/.test(value)
+
+/** 設定の safeCommands と一致するか。末尾の ` *` は、isPlainArgument を満たす任意の引数を表す。 */
 function isRegistered(tokens: readonly Token[], allowed: ReadonlySet<string>): boolean {
   const values = tokens.map(({ value }) => value)
-  if (allowed.has(normalize(values.join(" ")))) return true
+  // 「rm build *」と書いた登録に、展開されるワイルドカードの * そのものを一致させない。
+  const last = tokens.at(-1)
+  if (allowed.has(normalize(values.join(" "))) && !(last?.glob && last.value === "*")) return true
   for (let count = Math.min(values.length, 8); count > 0; count--)
-    if (
-      allowed.has(normalize(`${values.slice(0, count).join(" ")} *`)) &&
-      values.slice(count).every((value) => !/[&|<>^%!"`;$\n]/.test(value))
-    )
+    if (allowed.has(normalize(`${values.slice(0, count).join(" ")} *`)) && tokens.slice(count).every(isPlainArgument))
       return true
   return false
 }

@@ -1,8 +1,8 @@
 import { words, type Check } from "./checks.ts"
 
 /** 取得だけの通信。 */
-/** 手元や社内の相手だけ。 */
-const LOCAL_HOST = String.raw`(?:localhost|127(?:\.\d+){3}|10(?:\.\d+){3}|192\.168(?:\.\d+){2}|100(?:\.\d+){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2}|[A-Za-z][\w-]*)`
+/** 手元や社内の相手だけ。100.x は Tailscale などの共有アドレス（100.64.0.0/10）に限る。 */
+const LOCAL_HOST = String.raw`(?:localhost|127(?:\.\d+){3}|10(?:\.\d+){3}|192\.168(?:\.\d+){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d+){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2}|[A-Za-z][\w-]*)`
 export const localHost = words(
   `${LOCAL_HOST}|-[nc46aw]|-c|\\d+|-(?:ComputerName|TargetName|Port|Count|Quiet|InformationLevel|TimeoutSeconds|ErrorAction|WarningAction|Name|Type)`,
 )

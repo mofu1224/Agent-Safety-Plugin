@@ -6,6 +6,7 @@
 import { isAbsolute, resolve } from "node:path"
 import type { Operation } from "../types.ts"
 import { isRecord } from "../json.ts"
+import { commandFragments } from "../safe/fragments.ts"
 
 export type Host = "claude" | "codex"
 export const HOSTS: readonly Host[] = ["claude", "codex"]
@@ -125,12 +126,12 @@ function readCommand(value: unknown): { script: string; shell: Operation["shell"
   return { script: value.map((arg) => (/[\s"'`$;&|<>]/.test(arg) ? JSON.stringify(arg) : arg)).join(" "), shell: undefined }
 }
 
-/** 固定規則の禁止の判定に使う、おおまかな区切り。引用の中も区切るが、拒否の側にしか働かない。 */
+/**
+ * 固定規則の禁止の判定に使う、コマンドごとの区切り。構文として読めるときは解析したコマンドだけにし、
+ * 引用の中の文字列（コミットのメッセージなど）をコマンドと取り違えない。読めなければ記号だけで区切る。
+ */
 function split(command: string): string[] {
-  return command
-    .split(/\r?\n|;|&&|\|\||\|/)
-    .map((part) => part.trim())
-    .filter((part) => part !== "")
+  return commandFragments(command)
 }
 
 /** apply_patch の本文から、変更するファイルを取り出す。 */

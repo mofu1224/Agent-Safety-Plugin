@@ -323,7 +323,8 @@ class Parser {
     if (assignment) {
       const name = assignment[1] as string
       const start = this.#i
-      const info = this.#statement()
+      // 「$a=$a=…」の連鎖も、入れ子の深さに数える。
+      const info = this.#nested(() => this.#statement())
       const fixed = this.#fixed(this.#text.slice(start, this.#i).trim())
       if (PREFERENCE.test(name)) {
         if (!/^\s*('\w+'|"\w+"|\$true|\$false)\s*$/i.test(this.#text.slice(start, this.#i))) fail()
@@ -389,15 +390,18 @@ class Parser {
 
   #pipeline(): Info {
     let info = this.#element(undefined)
+    // 「a && b && …」は再帰せずに続けて読む（長い連鎖でスタックをあふれさせない）。
+    let chained = false
     for (;;) {
       this.#space()
       if (/^(\|\||&&)/.test(this.#rest)) {
         this.#i += 2
         this.#space(true)
-        this.#pipeline()
-        return UNKNOWN
+        info = this.#element(undefined)
+        chained = true
+        continue
       }
-      if (this.#char !== "|") return info
+      if (this.#char !== "|") return chained ? UNKNOWN : info
       this.#i++
       this.#space(true)
       info = this.#element(info)
@@ -617,7 +621,8 @@ class Parser {
     this.#space()
     if (!/^['"$(@[\d-]/.test(this.#rest) || /^-[a-z]/i.test(this.#rest)) return UNKNOWN
     while (this.#take(/^-(?=\d)/));
-    const info = this.#operand()
+    // 「[int][int]…」の連鎖も、入れ子の深さに数える。
+    const info = this.#nested(() => this.#operand())
     return /^(System\.)?string$/i.test(name)
       ? { path: false, text: true, str: true }
       : { ...info, path: false, str: false }
@@ -721,6 +726,7 @@ class Parser {
   /** 引数モードの1つの引数。 */
   #argument(): Token {
     const char = this.#char
+    const begin = this.#i
     let token: Token
     if (char === "'") {
       const value = this.#single()
@@ -752,7 +758,7 @@ class Parser {
       token = { ...staticToken(value), glob: /^[*?[]/.test(match) }
     }
     if (!/^([\s;|),}]|$)/.test(this.#char)) fail()
-    return token
+    return { ...token, raw: this.#text.slice(begin, this.#i) }
   }
 }
 
@@ -771,7 +777,8 @@ export function checkPowerShell(text: string, check: CommandCheck): boolean {
     try {
       parser.script()
     } catch (error) {
-      if (error instanceof Unsupported) return false
+      // 深すぎる入れ子でスタックがあふれたときも、解析できないものとして扱う。
+      if (error instanceof Unsupported || error instanceof RangeError) return false
       throw error
     }
     if (parser.commands === 0 && source.trim().replace(/;/g, "") === "") return false
@@ -783,4 +790,17 @@ export function checkPowerShell(text: string, check: CommandCheck): boolean {
     denied = violations
   }
   return false
+}
+
+/**
+ * 構文として読めるときだけ、含まれるコマンドをすべて返す（ブロックや $() の中も含む）。
+ * 安全かどうかは見ない。禁止の判定で、引用の中の文字列をコマンドと取り違えないために使う。
+ */
+export function powerShellCommands(text: string): Token[][] | undefined {
+  const commands: Token[][] = []
+  const parsed = checkPowerShell(text, (tokens) => {
+    commands.push([...tokens])
+    return { path: true, text: true }
+  })
+  return parsed ? commands : undefined
 }

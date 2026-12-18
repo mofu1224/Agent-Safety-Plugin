@@ -3,6 +3,22 @@ import { isOption, type Check } from "./checks.ts"
 /** 変数へ書き出すオプション。固定とみなした変数を差し替えられる。 */
 export const VARIABLE_OUTPUT =
   /^-(ov|outv\w*|pv|pipelinev\w*|ev|errorv\w*|wv|warningv\w*|iv|informationv\w*|sv|sessionv\w*)(:|$)/i
+/** 接続先や認証情報を指定するパラメーター。PowerShellは一意な省略形（-C・-Co・-Cr など）も受け付ける。 */
+const REMOTE_PARAMETERS = [
+  "computername",
+  "cn",
+  "cimsession",
+  "credential",
+  "connectionuri",
+  "session",
+  "pssession",
+  "server",
+  "sshconnection",
+]
+const isRemoteParameter = (value: string): boolean => {
+  const name = value.slice(1).replace(/:.*$/, "").toLowerCase()
+  return name !== "" && !/^\d/.test(name) && REMOTE_PARAMETERS.some((full) => full.startsWith(name))
+}
 export const cmdletOptions: Check = (args) =>
   args.every(
     ({ value, quoted, dynamic }) =>
@@ -10,7 +26,7 @@ export const cmdletOptions: Check = (args) =>
       quoted ||
       !isOption(value) ||
       (/^-[A-Za-z]\w*:?(\$(true|false))?$|^-\d+$/.test(value) &&
-        !/^-(com$|comp$|compu|cim|cn$|cr)/i.test(value) &&
+        !isRemoteParameter(value) &&
         !VARIABLE_OUTPUT.test(value)),
   )
 const SAFE_MEMBERS =
@@ -33,7 +49,7 @@ export const newItem: Check = (args) =>
 const READ_CMDLET =
   /^((get|test|select|compare|measure|convertto|convertfrom|group)-[a-z]+|format-(table|list|wide|custom|hex))$/
 const NOT_READ =
-  /(credential|secret|clipboard|securestring|variable|password|keyvault|test-connection|test-netconnection|pssession|cimsession|webrequest|history|event$|eventsubscriber|job$|gpresult|token|certificate|bitlocker|recoverykey)|^(get-uptime-server|test-wsman|get-content|select-string|select-xml|get-help|measure-command|test-json-remote|get-pfxcertificate|get-cmsmessage|test-modulemanifest|group-policy)$/
+  /(credential|secret|clipboard|securestring|variable|password|passwd|key|connectionstring|keyvault|test-connection|test-netconnection|pssession|cimsession|webrequest|history|event$|eventsubscriber|job$|gpresult|token|certificate|bitlocker|securechannel|machinepassword|sastoken|apikey)|^(get-uptime-server|test-wsman|get-content|select-string|select-xml|get-help|measure-command|test-json-remote|get-pfxcertificate|get-cmsmessage|test-modulemanifest|group-policy)$/
 
 export const isReadCmdlet = (name: string): boolean => READ_CMDLET.test(name) && !NOT_READ.test(name)
 
@@ -41,7 +57,7 @@ export const isReadCmdlet = (name: string): boolean => READ_CMDLET.test(name) &&
 export const ACCEPTS_DYNAMIC =
   /^(\w+-\w+|sls|gps|gsv|gp|gl|gm|gcm|select|group|measure|ft|fl|where|echo|ls|dir|gci|cat|type|gc|sort|cd|sl)$/i
 export const CONTENT_READER =
-  /^(get-content|gc|cat|type|select-string|sls|convertfrom-stringdata|get-filehash|head|tail|findstr|format-hex|import-csv)$/i
+  /^(get-content|gc|cat|type|select-string|sls|convertfrom-stringdata|get-filehash|head|tail|findstr|format-hex|import-csv|convertfrom-markdown|test-json)$/i
 /** 場所を受け取るもの。式で組み立てた場所は通さない。 */
 export const NEEDS_PATH =
   /^(get-childitem|gci|ls|dir|get-item|get-itemproperty|get-itempropertyvalue|get-acl|test-path|resolve-path|set-location|push-location|cd|sl|get-filehash|get-itemstate)$/i
