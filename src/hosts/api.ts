@@ -4,6 +4,7 @@
  */
 import type { DecisionApi, ModelRef } from "../decision.ts"
 import type { TextApi } from "../text.ts"
+import { isRecord } from "../json.ts"
 
 /**
  * APIの形式。
@@ -178,5 +179,3 @@ function failure(status: number, retryAfter: string | null, body: string): ApiEr
   return new ApiError(`APIの呼び出しに失敗しました（${status}: ${message || "本文なし"}）`, status, retryAfterMs, tag)
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)

@@ -16,7 +16,7 @@ function homeDirectory(): string {
   }
 }
 
-export function auditPath(env: NodeJS.ProcessEnv = process.env): string {
+export function auditPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   return join(env.XDG_STATE_HOME || join(homeDirectory(), ".local", "state"), "agent-safety-plugin", "audit.jsonl")
 }
 

@@ -5,6 +5,7 @@
  */
 import { isAbsolute, resolve } from "node:path"
 import type { Operation } from "../types.ts"
+import { isRecord } from "../json.ts"
 
 export type Host = "claude" | "codex"
 export const HOSTS: readonly Host[] = ["claude", "codex"]
@@ -23,9 +24,6 @@ export interface Target {
   /** 編集の対象のパス。保護するファイルかを見るのに使う。 */
   readonly resources: readonly string[]
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** フックの入力を検証する。足りなければ例外にする（呼び出し側で人の確認か拒否に回す）。 */
 export function readHookInput(value: unknown): HookInput {

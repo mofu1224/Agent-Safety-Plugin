@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util"
 import { applyEdits, modify, parse as parseJson, type ParseError } from "jsonc-parser"
 import { parse as parseToml } from "smol-toml"
 import { TOOL } from "../src/status-server.ts"
+import { isRecord, record, type Json } from "../src/json.ts"
 
 export interface StatusChange {
   readonly text: string
@@ -16,10 +17,6 @@ export interface StatusChange {
 /** 登録の入れ替えと削除に使う目印。プログラムは読まない。 */
 const MARK = "agent-safety-plugin"
 export const CODEX_SERVER = "agent-safety-status"
-
-type Json = Record<string, unknown>
-const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value)
-const record = (value: unknown): Json => (isRecord(value) ? value : {})
 
 /**
  * Claude Codeの statusLine のコマンド。WindowsではGit Bash（なければPowerShell）で動くので、
@@ -85,7 +82,10 @@ export function changeCodexStatus(original: string, server: CodexServer | undefi
   const start = lines.findIndex((line) => line.trim() === header)
   if (start >= 0) {
     const next = lines.findIndex((line, index) => index > start && /^\s*\[/.test(line))
-    const end = next < 0 ? lines.length : next
+    let end = next < 0 ? lines.length : next
+    // 次の表の前に書かれたコメントは、利用者のものとして残す。
+    while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1] ?? "")) end--
+    while (end < lines.length && lines[end]?.trim() === "") end++
     // 登録のときに前へ入れた空行も外す。
     const from = start > 0 && lines[start - 1]?.trim() === "" ? start - 1 : start
     const tail = lines.slice(end)
@@ -93,10 +93,20 @@ export function changeCodexStatus(original: string, server: CodexServer | undefi
   }
   lines = lines.filter((line) => !(line.trim().startsWith("status_line_provider") && line.includes(`"${CODEX_SERVER}"`)))
 
+  const tui = lines.findIndex((line) => /^\s*\[\s*tui\s*\]\s*(#.*)?$/.test(line))
+  if (!server && tui >= 0) {
+    // 登録のときに足した [tui] が空になったら、見出しも外す。
+    const next = lines.findIndex((line, index) => index > tui && /^\s*\[/.test(line))
+    const end = next < 0 ? lines.length : next
+    if (lines.slice(tui + 1, end).every((line) => line.trim() === "")) {
+      const from = tui > 0 && lines[tui - 1]?.trim() === "" ? tui - 1 : tui
+      lines.splice(from, end - from, ...(from === 0 ? [] : [""]))
+    }
+  }
+
   if (server) {
     const value = (text: string) => JSON.stringify(text)
     const provider = `status_line_provider = { server = ${value(CODEX_SERVER)}, tool = ${value(TOOL)} }`
-    const tui = lines.findIndex((line) => /^\s*\[\s*tui\s*\]\s*(#.*)?$/.test(line))
     if (tui >= 0) lines.splice(tui + 1, 0, provider)
     while (lines.length > 0 && lines.at(-1)?.trim() === "") lines.pop()
     if (tui < 0) lines.push(...(lines.length > 0 ? [""] : []), "[tui]", provider)

@@ -52,7 +52,7 @@ OpenCodeのCLIの入力欄の下（パス名の上）に、開いている会話
 
 ## 必要なもの
 
-- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3・2.6.0で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
+- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3・2.6.0・2.6.3で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
 - Windows・macOS・Linuxのいずれか。シェルはPowerShell・bash・zsh・sh（ほかのシェルでは、安全な操作もモデルが審査します）
 - OpenCodeで使えるモデル1つ
 
@@ -285,8 +285,9 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 - 「まだ審査なし」は、この会話で審査の記録がないことだけを表します。Codexでフックを信頼していないときも、この表示のままです。
 - Codexで出し直せる項目は、`model`・`model-with-reasoning`・`reasoning`・`current-dir`・`run-state`・`permissions`・`context-used`・`context-remaining`・`codex-version`・`thread-id`・`thread-name` です。ほかの項目は出ません。
 - Codexの件数は審査の回数です。承認が要る操作は、実行の前と承認の画面の前の2回数えます。
-- 表示のために、秘匿処理をしたコマンド（300文字まで）と結果を `~/.local/state/agent-safety-plugin/status` に書きます。`auditCommands` が `false` でも書きます。3日間更新のない記録は消します。
-- Claude Codeをプラグインとして入れたときは、表示は登録されません。`statusLine` に `{ "type": "command", "command": "node <配置先>/src/statusline.ts", "refreshInterval": 1 }` を書いてください（パスの区切りは `/`）。
+- 表示のために、秘匿処理をしたコマンド（先頭の300文字）と結果を、監査記録と同じ場所の `status` フォルダ（`$XDG_STATE_HOME/agent-safety-plugin/status`、未設定時は `~/.local/state` の下）に書きます。`auditCommands` が `false` でも書きます。3日間更新のない記録は消します。
+- Claude Codeの表示は、`node` の場所に空白などがあると（Windowsの `C:\Program Files\nodejs` など）、PATHにある `node` で動かします。フックより古い `node` がPATHにあると、表示だけが動きません。
+- Claude Codeをプラグインとして入れたときは、表示は登録されません。`statusLine` に `{ "type": "command", "command": "node <配置先>/src/statusline.ts agent-safety-plugin", "refreshInterval": 1 }` を書いてください。パスの区切りは `/` で、空白を含むパスは `'…'` で囲みます。末尾の `agent-safety-plugin` は目印で、これがあると `npm run hooks` で入れ替えと削除ができます。
 
 ### OpenCodeとの違い
 
@@ -312,7 +313,7 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 - 固定規則で許可する `git status` などは、展開済みの信頼できないリポジトリの `.git/config` の影響を受けることがあります。
 - プロジェクト側の設定で無効化や上書きをされる可能性があります。信頼できないリポジトリは開かないでください。
 - 自動化は登録時に1回だけ審査され、以後の実行では審査されません。
-- 承認として読むのは、最上位の会話に書かれたユーザーの発言と、質問ツールへの回答だけです。会話が圧縮されると、圧縮前の承認は読めません。
+- 承認として読むのは、最上位の会話に書かれたユーザーの発言と、質問ツールへの回答だけです。OpenCodeでは、会話が圧縮されると、圧縮前の承認は読めません（Claude Code・Codex CLIは、記録に残っていれば読みます）。
 - 1段目で承認と判定された操作は、危険でもそのまま実行します。承認の判定の誤りを、2段目で止めることはできません。
 - 2段目は会話を見ないため、「しないで」と言われた操作でも、安全と判断すれば実行します。
 - 短い返事は、直前の文に操作と対象が書かれていなければ、承認とみなされません。

@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { BoxRenderable } from "@opentui/core"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { isStatus, STATUS_RPC } from "./status.ts"
-import { EMPTY, fit, GRAY_STRENGTH, record, render, tint, type Board, type Tone, type View } from "./view.ts"
+import { EMPTY, fit, GRAY_STRENGTH, updateBoards, render, tint, type Board, type Tone, type View } from "./view.ts"
 
 const TICK_MS = 100
 
@@ -27,7 +27,7 @@ const plugin: Plugin.Definition = {
         const status: unknown = event.data
         if (!isStatus(status)) return
         // サブエージェントの審査も、元の会話に出す。
-        setBoards((all) => record(all, rootOf(status.sessionID), status, Date.now()))
+        setBoards((all) => updateBoards(all, rootOf(status.sessionID), status, Date.now()))
       })
     } catch (error) {
       console.error(`[agent-safety-plugin] 審査の表示を使えません: ${String(error)}`)

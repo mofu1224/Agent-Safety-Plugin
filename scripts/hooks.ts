@@ -28,9 +28,13 @@ const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex")
 
 function hooksFile(): string {
   if (values.file !== undefined) return resolve(values.file)
-  if (host === "claude") return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json")
-  return join(codexHome(), "hooks.json")
+  if (host === "claude") return resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json")
+  return resolve(codexHome(), "hooks.json")
 }
+
+/** 同じファイルか。リンクを解いた後で比べ、Windowsでは大文字と小文字を区別しない。 */
+const samePath = (a: string, b: string) =>
+  process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b
 
 /** 表示の登録先。--file で試すときに、本番の設定を触らないようにする。 */
 function statusFile(): string | undefined {
@@ -84,15 +88,17 @@ async function main() {
   const hooks = await read(hooksFile())
   const hooksText = changeHooks(hooks.text, remove ? [] : hookEntries(host, process.execPath, script, config))
   const statusPath = values["no-status"] ? undefined : statusFile()
-  const same = statusPath !== undefined && resolve(statusPath) === hooksFile()
-  const status = statusPath === undefined ? undefined : same ? { path: hooks.path, text: hooksText } : await read(statusPath)
+  const statusSource = statusPath === undefined ? undefined : await read(statusPath)
+  // 同じファイルなら、フックを足した後の内容に表示を足す（別々に書くと、後の書き込みがフックを消す）。
+  const same = statusSource !== undefined && samePath(statusSource.path, hooks.path)
+  const status = same ? { path: hooks.path, text: hooksText } : statusSource
   const change =
     status &&
     (host === "claude"
       ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(process.execPath, display))
       : changeCodexStatus(
           status.text,
-          remove ? undefined : { node: process.execPath, script: display, stateHome: process.env.XDG_STATE_HOME },
+          remove ? undefined : { node: process.execPath, script: display, stateHome: process.env.XDG_STATE_HOME ? resolve(process.env.XDG_STATE_HOME) : undefined },
         ))
 
   const verb = remove ? "外しました" : "登録しました"
@@ -103,6 +109,8 @@ async function main() {
   if (!wroteHooks && !wroteStatus) console.log("変更はありません")
   if (change?.kept)
     console.log(`ほかのステータス行が設定されているので、審査の表示は登録しませんでした: ${status?.path}`)
+  if (!remove && !values["no-status"] && statusPath === undefined)
+    console.log("--file だけを指定したので、審査の表示は登録していません。登録先は --status-file で指定します")
   if (remove) return
   console.log(`審査の設定: ${config ?? configPath()}`)
   if (host === "codex") console.log("Codexでは /hooks を開き、登録したフックを信頼してください。信頼するまで動きません。")

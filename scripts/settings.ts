@@ -1,5 +1,6 @@
 /** 設定ファイル（JSON・JSONC）の、必要な所だけを書き換える。コメントと書式は残す。 */
 import { applyEdits, modify, parse, type JSONPath, type ParseError } from "jsonc-parser"
+import { isRecord } from "../src/json.ts"
 
 export interface Change {
   readonly mode: "enforce" | "observe"
@@ -10,8 +11,6 @@ export interface Change {
 
 /** 改名前（opencode-safety-plugin）の登録も、切り替えの対象にする。 */
 const PLUGIN = /(agent|opencode)-safety-plugin/i
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 function read(text: string): Record<string, unknown> {
   const errors: ParseError[] = []

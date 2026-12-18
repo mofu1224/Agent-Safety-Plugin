@@ -32,7 +32,7 @@ export function update(board: Board, status: Status, now: number): Board {
 export const MAX_BOARDS = 50
 
 /** 会話ごとの表示に1つの知らせを反映する。新しい会話が増えたら、最も古く更新された会話を忘れる。 */
-export function record(
+export function updateBoards(
   boards: Readonly<Record<string, Board>>,
   root: string,
   status: Status,

@@ -11,7 +11,7 @@ import { handle } from "../src/hook.ts"
 import { currentView, readBoard, StatusLog, statusPath } from "../src/hosts/board.ts"
 import { respond, statusTree } from "../src/status-server.ts"
 import { statusLine } from "../src/statusline.ts"
-import type { Status } from "../src/status.ts"
+import { oneLine, type Status } from "../src/status.ts"
 import { textWidth } from "../src/view.ts"
 
 const run = promisify(execFile)
@@ -246,6 +246,22 @@ test("Codexの表示は、書式とほかの設定を残して入れ、外せる
   }
 })
 
+test("Codexの表示を外しても入れ直しても、利用者のコメントは残り、足した [tui] は片付く", () => {
+  const server = { node: "node", script: "s.ts" }
+  const plain = 'model = "x"\n'
+  const added = changeCodexStatus(plain, server).text
+  assert.equal(changeCodexStatus(added, undefined).text, plain)
+
+  const memo = `${added}# 大事なメモ\n[mcp_servers.other]\ncommand = "o"\n`
+  for (const text of [changeCodexStatus(memo, undefined).text, changeCodexStatus(memo, { ...server, script: "n.ts" }).text]) {
+    assert.match(text, /# 大事なメモ\n\[mcp_servers\.other\]/)
+    assert.equal((parse(text) as any).mcp_servers.other.command, "o")
+  }
+  // もとからある [tui] の中身は残す。
+  const own = '[tui]\ntheme = "dark"\n'
+  assert.equal(changeCodexStatus(changeCodexStatus(own, server).text, undefined).text, own)
+})
+
 test("Codexでほかの表示を選んでいるときと、書き換えられない形のときは、触らない", () => {
   const server = { node: "node", script: "s.ts" }
   for (const source of ['[tui]\nstatus_line_provider = "default"\n', '[tui]\nstatus_line_provider = { server = "a", tool = "b" }\n']) {
@@ -275,4 +291,63 @@ test("登録のスクリプトは、フックと表示を入れて外し、--fil
   await assert.rejects(readFile(join(home, "config.toml")))
   await run(process.execPath, [script, "claude", "--no-status"], options)
   assert.equal(JSON.parse(await readFile(join(home, "settings.json"), "utf8")).statusLine, undefined)
+})
+
+test("登録のスクリプトは、同じファイルを別の書き方で指しても、フックと表示の両方を残す", async () => {
+  const script = join(root, "scripts", "hooks.ts")
+  const work = join(dir, "same")
+  await mkdir(join(work, "rel"), { recursive: true })
+  // 相対パスの CLAUDE_CONFIG_DIR。
+  await run(process.execPath, [script, "claude"], { cwd: work, env: { ...process.env, CLAUDE_CONFIG_DIR: "rel" } })
+  const settings = JSON.parse(await readFile(join(work, "rel", "settings.json"), "utf8"))
+  assert.ok(settings.hooks?.PreToolUse && settings.statusLine)
+  // --file と --status-file が同じファイル（Windowsでは大文字と小文字の違いも同じとみなす）。
+  const file = join(work, "s.json")
+  const other = process.platform === "win32" ? join(work, "S.JSON") : file
+  await run(process.execPath, [script, "claude", "--file", file, "--status-file", other], { cwd: work })
+  const both = JSON.parse(await readFile(file, "utf8"))
+  assert.ok(both.hooks?.PreToolUse && both.statusLine)
+})
+
+test("Claude Codeの表示の入口は、読めない入力では何も出さずに正常に終わる", async () => {
+  const entry = join(root, "src", "statusline.ts")
+  for (const input of ["", "{", "null", "[]", '{"session_id":1}']) {
+    const child = spawn(process.execPath, [entry], { env: { ...process.env, ...env } })
+    let output = ""
+    child.stdout.on("data", (chunk) => (output += chunk))
+    child.stderr.on("data", (chunk) => (output += chunk))
+    child.stdin.end(input)
+    const code = await new Promise((done) => child.on("close", done))
+    assert.deepEqual([code, output], [0, ""], input)
+  }
+})
+
+test("表示用のコマンドは、秘匿処理をしてから縮め、文字を途中で割らない", async () => {
+  const config = join(dir, "cut.json")
+  await writeFile(config, JSON.stringify({ model: "openrouter/m", audit: false }))
+  const token = `ghp_${"a1B2".repeat(9)}`
+  await handle(
+    "claude",
+    {
+      session_id: "cut",
+      transcript_path: null,
+      cwd: "/work",
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: `echo${" ".repeat(1990)}${token}` },
+    },
+    { configPath: config, env, platform: "linux", apis: () => ({ decisions: async () => ({ answers: [] }), text: async () => ({ text: "" }) }) },
+  )
+  const text = await readFile(statusPath("claude", "cut", env), "utf8")
+  assert.ok(!text.includes("ghp_"), text)
+  const emoji = oneLine("😀".repeat(400))
+  assert.ok(emoji.isWellFormed())
+  assert.equal([...emoji].length, 301)
+})
+
+test("版の表記は、package.json・Claude Codeのプラグイン・表示のサーバーで揃う", async () => {
+  const read = async (path: string) => JSON.parse(await readFile(join(root, path), "utf8")).version
+  const version = await read("package.json")
+  assert.equal(await read(".claude-plugin/plugin.json"), version)
+  assert.equal(((await respond({ id: 1, method: "initialize", params: {} })) as any).result.serverInfo.version, version)
 })

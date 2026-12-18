@@ -20,7 +20,7 @@ import type { Effect } from "./types.ts"
 import { directApis, type DirectApis } from "./hosts/api.ts"
 import { StatusLog, statusPath } from "./hosts/board.ts"
 import { HOSTS, readHookInput, toTarget, type Host, type HookInput, type Target } from "./hosts/input.ts"
-import { isMain } from "./hosts/main.ts"
+import { isMain, readJsonStdin } from "./hosts/main.ts"
 import { configPath, loadSettings } from "./hosts/settings.ts"
 import { transcriptReader } from "./hosts/transcript.ts"
 
@@ -40,9 +40,6 @@ const isTarget = (actions: readonly string[], target: Target) =>
   // 通常の編集は審査しない。
   (target.operation.action !== "edit" || target.resources.some(isProtectedPath))
 
-/** 画面に出すコマンドの元にする長さ。 */
-const DISPLAY_SOURCE = 2000
-
 /** 画面に出す状態。Codexの PreToolUse は確認を返せず拒否になるので、実際の結果に合わせる。 */
 const shown = (host: Host, event: string, effect: Effect): Effect =>
   host === "codex" && event === "PreToolUse" && effect === "ask" ? "deny" : effect
@@ -61,7 +58,8 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
   const log = new StatusLog(statusPath(host, input.session_id, env))
   let base: Pick<Status, "id" | "sessionID" | "action" | "command" | "mode"> | undefined
   const notify = (state: Status["state"], reason: string, source: Status["source"]) => {
-    if (base) log.write({ ...base, state, reason: oneLine(reason), source, elapsedMs: Math.round(performance.now() - start) })
+    if (base)
+      log.write({ ...base, state, reason: oneLine(redact(reason)), source, elapsedMs: Math.round(performance.now() - start) })
   }
   /** 審査できなかったとき。 */
   const fail = (reason: string) => {
@@ -76,7 +74,8 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       id: randomUUID(),
       sessionID: input.session_id,
       action: operation.action,
-      command: oneLine(redact(operation.content.slice(0, DISPLAY_SOURCE))),
+      // 秘匿処理を先にする（先に切ると、途中で切れた秘密が規則に当たらず残る）。
+      command: oneLine(redact(operation.content)),
       mode: "enforce",
     }
     const loaded = await loadSettings(options.configPath ?? configPath(env))
@@ -165,13 +164,6 @@ export function respond(host: Host, event: string, effect: Effect, reason: strin
   }
 }
 
-async function readStdin(): Promise<string> {
-  let text = ""
-  process.stdin.setEncoding("utf8")
-  for await (const chunk of process.stdin) text += chunk
-  return text
-}
-
 async function main(argv: readonly string[]): Promise<void> {
   const host = argv[0] as Host
   const at = argv.indexOf("--config")
@@ -181,13 +173,7 @@ async function main(argv: readonly string[]): Promise<void> {
     process.exitCode = 2
     return
   }
-  let raw: unknown
-  try {
-    raw = JSON.parse(await readStdin())
-  } catch {
-    raw = undefined
-  }
-  const output = await handle(host, raw, { configPath: config })
+  const output = await handle(host, await readJsonStdin(), { configPath: config })
   if (output) process.stdout.write(`${JSON.stringify(output)}\n`)
 }
 

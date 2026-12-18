@@ -4,7 +4,7 @@
  *   node src/statusline.ts
  */
 import { currentView, statusPath } from "./hosts/board.ts"
-import { isMain } from "./hosts/main.ts"
+import { isMain, readJsonStdin } from "./hosts/main.ts"
 import { fit, textWidth, type Tone, type View } from "./view.ts"
 
 /** 端末の配色に従うよう、基本の16色だけを使う。 */
@@ -30,11 +30,10 @@ export function statusLine(view: View, columns: number): string {
 }
 
 async function main(): Promise<void> {
-  let text = ""
-  process.stdin.setEncoding("utf8")
-  for await (const chunk of process.stdin) text += chunk
-  const { session_id } = JSON.parse(text) as { session_id?: unknown }
-  if (typeof session_id !== "string") return
+  const input = await readJsonStdin()
+  // 会話が分からなければ何も出さない（エラーにすると、Claude Codeの表示が乱れる）。
+  const session_id = typeof input === "object" && input !== null ? (input as { session_id?: unknown }).session_id : undefined
+  if (typeof session_id !== "string" || session_id === "") return
   const columns = Number(process.env.COLUMNS)
   const view = await currentView(statusPath("claude", session_id))
   process.stdout.write(`${statusLine(view, columns > 0 ? columns : 80)}\n`)

@@ -12,8 +12,6 @@ import { textDecisions } from "./text.ts"
 
 /** 終了時に、実行中の審査と記録を待つ上限。 */
 const CLEANUP_MS = 10_000
-/** 表示に使う分だけ読む。 */
-const DISPLAY_SOURCE = 20_000
 const KEPT_ASK = "権限設定で確認が必要な操作（resolveAsk が false）"
 
 /**
@@ -101,7 +99,7 @@ const plugin: Plugin.Plugin = {
           id: randomUUID(),
           sessionID: event.sessionID,
           action: operation.action,
-          command: channel ? oneLine(redact(operation.content.slice(0, DISPLAY_SOURCE))) : "",
+          command: channel ? oneLine(redact(operation.content)) : "",
           mode: config.mode,
         }
         const verdict = await review(deps, event.sessionID, operation, (stage) =>
@@ -117,7 +115,7 @@ const plugin: Plugin.Plugin = {
         const effect = config.mode === "observe" ? verdict.effect : combine(original, verdict, config.resolveAsk)
         // 審査では許可でも、権限設定の ask が残るときは、その旨を理由にする。
         const reason = effect !== "allow" && verdict.effect === "allow" ? KEPT_ASK : explain(verdict)
-        notify({ ...base, state: effect, reason: oneLine(reason), source: verdict.source, elapsedMs })
+        notify({ ...base, state: effect, reason: oneLine(redact(reason)), source: verdict.source, elapsedMs })
         if (audit)
           track(
             Promise.resolve().then(() =>

@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { API_KINDS, BUILTIN_PROVIDERS, type ApiKind, type Provider } from "./api.ts"
+import { isRecord } from "../json.ts"
 
 export interface HostSettings {
   /** OpenCodeの options と同じ形。parseConfig で検証する。 */
@@ -22,9 +23,6 @@ export function configPath(env: Env = process.env): string {
   if (env.SAFETY_PLUGIN_CONFIG) return env.SAFETY_PLUGIN_CONFIG
   return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-safety-plugin", "config.json")
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 const PROVIDER_KEYS = new Set(["api", "baseURL", "apiKeyEnv", "headers", "body"])
 

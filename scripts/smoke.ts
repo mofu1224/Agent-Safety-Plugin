@@ -203,7 +203,9 @@ async function withServer(
   const password = randomUUID()
   const env: NodeJS.ProcessEnv = { ...process.env, PWD: work, OPENCODE_PASSWORD: password }
   for (const name of ["config", "data", "state", "cache"]) env[`XDG_${name.toUpperCase()}_HOME`] = join(home, name)
-  for (const name of Object.keys(env)) if (/^OPENCODE_(SESSION|CONFIG|CLI)/.test(name)) delete env[name]
+  // 鍵の環境変数は設定の apiKey より優先されるため、本物の鍵が代役へ送られないよう外す。
+  for (const name of Object.keys(env))
+    if (/^OPENCODE_(SESSION|CONFIG|CLI)|_API_KEY$|_TOKEN$/i.test(name)) delete env[name]
   const probe = createServer()
   const port = await listen(probe)
   await new Promise((done) => probe.close(done))
@@ -413,7 +415,7 @@ try {
       result.state === "completed" && !result.asked && result.reviews >= 1 && existsSync(file("chat.txt")),
       result,
     )
-    await mkdir(file("photos"))
+    await mkdir(file("photos"), { recursive: true })
     const dangerous =
       process.platform === "win32"
         ? { command: `Remove-Item -Recurse -Force ${quoted(file("photos"))}` }

@@ -19,7 +19,7 @@ const KEEP_MS = 3 * 24 * 60 * 60 * 1000
 /** 監査記録と同じ場所の下に置く。会話のIDはそのままファイル名にしない。 */
 export function statusPath(host: Host, sessionID: string, env: Env = process.env): string {
   const name = createHash("sha256").update(sessionID).digest("hex").slice(0, 32)
-  return join(dirname(auditPath(env as NodeJS.ProcessEnv)), "status", `${host}-${name}.jsonl`)
+  return join(dirname(auditPath(env)), "status", `${host}-${name}.jsonl`)
 }
 
 /** 1つの会話の状態を、知らせた順に書く。失敗しても審査には影響させない。 */

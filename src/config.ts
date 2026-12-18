@@ -1,4 +1,5 @@
 import type { ModelRef } from "./decision.ts"
+import { isRecord } from "./json.ts"
 
 /** 確率のしきい値。モデルごとに較正して上書きする。 */
 export interface Thresholds {
@@ -94,9 +95,6 @@ const KEYS = new Set([
   "audit",
   "auditCommands",
 ])
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** 設定を検証する。例外は投げない（読込に失敗すると無審査になるため）。 */
 export function parseConfig(options: unknown): ConfigResult {

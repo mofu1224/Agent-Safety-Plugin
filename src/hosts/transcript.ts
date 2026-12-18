@@ -7,6 +7,7 @@ import { open, readdir, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { SessionMessage, SessionReader } from "../context.ts"
 import type { Host } from "./input.ts"
+import { isRecord } from "../json.ts"
 
 /** 末尾から読む量。直近の発言（最大10件）を拾うのに足りる量。 */
 const TAIL_BYTES = 4 * 1024 * 1024
@@ -14,9 +15,6 @@ const TAIL_BYTES = 4 * 1024 * 1024
 const HEAD_BYTES = 1024 * 1024
 /** サブエージェントから親をたどる上限。 */
 const MAX_DEPTH = 8
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** 会話記録を読む SessionReader。親子はファイルの中でたどるため、get は親を返さない。 */
 export function transcriptReader(host: Host, path: string | null): SessionReader {

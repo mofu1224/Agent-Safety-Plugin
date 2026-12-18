@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer"
 import { redact } from "./redact.ts"
 import type { Evidence, Operation, Reply } from "./types.ts"
+import { isRecord } from "./json.ts"
 
 export const MAX_COMMAND = 30_000
 /** これより多く分けることになる操作は受け付けない。 */
@@ -105,9 +106,6 @@ function readAnswers(state: unknown): Reply[] {
     return [{ inReplyTo: clip([question.question, ...details].join("\n"), MAX_REPLIED_TO), reply }]
   })
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 const tail = (text: string, max: number) => (text.length > max ? `<TRUNCATED>…${text.slice(-max)}` : text)
 

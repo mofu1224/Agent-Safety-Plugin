@@ -66,5 +66,8 @@ const MAX_COMMAND = 300
 /** 制御文字で画面を崩さないよう、1行の表示用の文字列にする。 */
 export function oneLine(value: string): string {
   const flat = value.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()
-  return flat.length > MAX_COMMAND ? `${flat.slice(0, MAX_COMMAND)}…` : flat
+  if (flat.length <= MAX_COMMAND) return flat
+  // 絵文字などを途中で割らないよう、文字の単位で切る。
+  const chars = [...flat]
+  return chars.length > MAX_COMMAND ? `${chars.slice(0, MAX_COMMAND).join("")}…` : flat
 }

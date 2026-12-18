@@ -9,15 +9,13 @@ import { createInterface } from "node:readline"
 import { currentView, statusPath } from "./hosts/board.ts"
 import { isMain } from "./hosts/main.ts"
 import type { Tone, View } from "./view.ts"
+import { record, type Json } from "./json.ts"
 
 export const TOOL = "status"
 const URI = "ui://agent-safety-plugin/status"
 const STATE_KEY = "com.openai/codex-statusline-state"
 
 type Env = Readonly<Record<string, string | undefined>>
-type Json = Record<string, unknown>
-const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value)
-const record = (value: unknown): Json => (isRecord(value) ? value : {})
 const string = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined)
 
 const COLORS = { info: "status-metadata", success: "green", warning: "yellow", error: "red" } as const satisfies Record<Tone, string>
@@ -82,9 +80,10 @@ export async function respond(message: unknown, env: Env = process.env): Promise
   switch (method) {
     case "initialize":
       return result({
+        // 使う機能（ツールとリソースの一覧と読み取り）は版で変わらないので、相手の版に合わせる。
         protocolVersion: string(input.protocolVersion) ?? "2025-06-18",
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: "agent-safety-plugin", version: "1" },
+        serverInfo: { name: "agent-safety-plugin", version: "2.3.0" },
       })
     case "ping":
       return result({})
