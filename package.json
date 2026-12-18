@@ -36,15 +36,15 @@
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.4.3",
-    "@opencode/theme": "2.4.3",
-    "@opentui/core": "0.9.9",
-    "@opentui/solid": "0.9.9",
-    "@types/node": "26.6.11",
+    "@opencode/plugin": "2.6.3",
+    "@opencode/theme": "2.6.3",
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19",
+    "@types/node": "26.6.12",
     "jsonc-parser": "3.3.1",
     "smol-toml": "1.9.1",
     "solid-js": "1.9.17",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "cross-spawn": "^7.1.0",
