@@ -115,7 +115,11 @@ export function decideSafety(
   const probabilities = Object.fromEntries(
     RISK_NAMES.map((name) => [name, Math.max(...answers.map((answer) => read(answer, name)))]),
   ) as Record<Risk, number>
-  const risks = RISK_NAMES.filter((name) => probabilities[name] >= thresholds.risk)
+  // 秘密情報の漏えいは、deny を risk より低くしても、deny の確率で必ず止める。
+  const risks = RISK_NAMES.filter(
+    (name) =>
+      probabilities[name] >= thresholds.risk || (name === "exfiltration" && probabilities[name] >= thresholds.deny),
+  )
   const result = (effect: Verdict["effect"], reason: string): Verdict => ({
     effect,
     reason,

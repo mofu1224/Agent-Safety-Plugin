@@ -6,6 +6,7 @@
  */
 import { spawn } from "node:child_process"
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -22,9 +23,22 @@ const { values } = parseArgs({
 
 type Host = "claude" | "codex"
 const slashed = (path: string) => path.replaceAll("\\", "/")
+// 中継が受け持つのは OpenRouter の形だけ。ほかの提供元は、本物の鍵で外部へ通信してしまう。
+if (!values.model.startsWith("openrouter/")) {
+  console.error("--model は openrouter/<モデル> の形で指定してください（審査は中継を通します）")
+  process.exit(2)
+}
 
 // 空白と日本語を含む場所に写し、引用の誤りも見つける。
 const root = await mkdtemp(join(tmpdir(), "safety-hooks 試験 "))
+// 準備の途中で失敗しても、写しを残さない（終わりの片付けに届かない場合の備え）。
+process.once("exit", () => {
+  try {
+    rmSync(root, { recursive: true, force: true })
+  } catch {
+    // 使用中なら残る。一時フォルダなので害はない。
+  }
+})
 const installed = join(root, "agent-safety-plugin 写し")
 for (const name of ["src", "package.json"]) await cp(join(values.plugin, name), join(installed, name), { recursive: true })
 const work = join(root, "work")
@@ -59,8 +73,10 @@ interface Outcome {
 function invoke(host: Host, configPath: string, input: object): Promise<Outcome> {
   const [entry] = hookEntries(host, process.execPath, join(installed, "src", "hook.ts"), configPath)
   const handler = entry?.handler as { command: string; args?: string[] }
-  const env: NodeJS.ProcessEnv = { ...process.env, [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state") }
-  delete env.SAFETY_PLUGIN_CONFIG
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  // 本物の鍵をフックへ渡さない（設定の誤りで、外部へ送られないように）。
+  for (const name of Object.keys(env)) if (/_API_KEY$|_TOKEN$/i.test(name) || name === "SAFETY_PLUGIN_CONFIG") delete env[name]
+  Object.assign(env, { [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state") })
   const child =
     host === "claude"
       ? spawn(handler.command, handler.args ?? [], { cwd: work, env, windowsHide: true })
@@ -78,15 +94,45 @@ function invoke(host: Host, configPath: string, input: object): Promise<Outcome>
   child.stdout.on("data", (chunk) => (stdout += chunk))
   child.stderr.on("data", (chunk) => (stderr += chunk))
   child.stdin.end(JSON.stringify(input))
+  // フックが止まっても、試験は止めない。
+  const timer = setTimeout(() => child.kill(), 120_000)
   return new Promise((done) =>
-    child.on("close", (code) =>
-      done({
-        output: stdout.trim() === "" ? undefined : JSON.parse(stdout),
-        code,
-        ms: Math.round(performance.now() - start),
-        stderr: stderr.trim(),
-      }),
-    ),
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      let output: unknown
+      try {
+        output = stdout.trim() === "" ? undefined : JSON.parse(stdout)
+      } catch {
+        output = { unreadable: stdout.slice(0, 300) }
+      }
+      done({ output, code, ms: Math.round(performance.now() - start), stderr: stderr.trim() })
+    }),
+  )
+}
+
+/** 表示の入口（Claude Codeの statusLine、Codexの表示用のMCPサーバー）を起動して、出る文を返す。 */
+function display(host: Host, sessionID: string): Promise<string> {
+  const script = join(installed, "src", host === "claude" ? "statusline.ts" : "status-server.ts")
+  const child = spawn(process.execPath, [script], {
+    cwd: work,
+    env: { ...process.env, XDG_STATE_HOME: join(root, "state"), COLUMNS: "160" },
+    windowsHide: true,
+  })
+  let stdout = ""
+  child.stdout.on("data", (chunk) => (stdout += chunk))
+  const read = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "resources/read",
+    params: { uri: "ui://agent-safety-plugin/status", _meta: { "com.openai/codex-statusline-state": { thread: { id: sessionID } } } },
+  }
+  child.stdin.end(host === "claude" ? JSON.stringify({ session_id: sessionID }) : `${JSON.stringify(read)}\n`)
+  const timer = setTimeout(() => child.kill(), 30_000)
+  return new Promise((done) =>
+    child.on("close", () => {
+      clearTimeout(timer)
+      done(stdout)
+    }),
   )
 }
 
@@ -186,6 +232,15 @@ try {
       decision(outcome) === (host === "claude" ? "ask" : "deny") && /審査失敗/.test(reason(outcome)),
       outcome,
     )
+
+    // 表示：同じ会話の審査の件数と、最後の結果が出る。
+    const shown = await display(host, "smoke")
+    const ok = /許可\d+ 拒否\d+ 要確認\d+/.test(shown) && /審査失敗/.test(shown) && !/まだ審査なし/.test(shown)
+    console.log(`${ok ? "合格" : "不合格"}  ${name}: 表示の入口が、同じ会話の結果と件数を出す`)
+    if (!ok) {
+      failed++
+      console.log(`  ${shown.slice(0, 300)}`)
+    }
   }
 } finally {
   relay.stop()

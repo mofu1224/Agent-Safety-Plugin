@@ -71,14 +71,15 @@ export function directApis(
     return provider
   }
   const call = async (provider: Provider, path: string, body: unknown, signal: AbortSignal) => {
-    const headers: Record<string, string> = { "content-type": "application/json", ...provider.headers }
+    // ヘッダーの名前は大文字と小文字を区別しない。設定に書いたものを優先し、同じ名前を2つ送らない。
+    const headers = new Headers({ "content-type": "application/json", ...provider.headers })
     if (provider.apiKeyEnv) {
       const key = env[provider.apiKeyEnv]
       if (!key) throw new Error(`環境変数 ${provider.apiKeyEnv} に鍵がありません`)
-      if (provider.api === "anthropic") headers["x-api-key"] = key
-      else headers.authorization = `Bearer ${key}`
+      const [name, value] = provider.api === "anthropic" ? ["x-api-key", key] : ["authorization", `Bearer ${key}`]
+      if (!headers.has(name)) headers.set(name, value)
     }
-    if (provider.api === "anthropic") headers["anthropic-version"] ??= "2023-06-01"
+    if (provider.api === "anthropic" && !headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01")
     const url = `${provider.baseURL.replace(/\/+$/, "")}${path}`
     const response = await fetcher(url, { method: "POST", headers, body: JSON.stringify(body), signal })
     const text = await response.text()
@@ -129,7 +130,7 @@ export function directApis(
         signal,
       )
       const content = isRecord(data) && Array.isArray(data.content) ? data.content : []
-      return { text: content.map((part) => (isRecord(part) && part.type === "text" ? String(part.text) : "")).join("") }
+      return { text: content.map((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "")).join("") }
     }
     const effort =
       model.variant === undefined

@@ -91,8 +91,9 @@ function hedge<T>(attempt: () => Promise<T>, afterMs: number, signal: AbortSigna
       () => settled.abort(),
       (error: unknown) => {
         // 待つ前に失敗が確定したら、2つ目は出さない。出した後なら、2つ目の答えを待つ。
+        // ただし、使えないモデルなど、2つ目でも変わらない失敗なら待たない。
         settled.abort()
-        if (!started) reject(error)
+        if (!started || isUnsupported(error)) reject(error)
       },
     )
     void delay(afterMs, AbortSignal.any([signal, settled.signal])).then(() => {

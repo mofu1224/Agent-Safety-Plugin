@@ -132,7 +132,7 @@ function readValues(text: unknown, id: string, names: readonly string[]): Record
     !names.every((name) => valid(only[name]))
   )
     throw Object.assign(new Error("モデルの回答を読み取れません"), { reason: "invalid_answer" })
-  // 依頼を超える部分があれば、承認とみなさない。
+  // 依頼を超える部分があれば、承認とみなさない（空の答えは、モデルが「無い」の意味で返すことが多い）。
   if (approval && !/^\s*(none|nothing|n\/a)?\s*\.?\s*$/i.test(String(only.extra)))
     return { ...only, [APPROVAL]: Math.min(Number(only[APPROVAL]), BEYOND_APPROVAL) }
   return only

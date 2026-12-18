@@ -7,18 +7,19 @@
  * 審査の中身（固定規則と2段の審査）はOpenCodeのプラグインと同じ。モデルのAPIは直接呼ぶ。
  * どの失敗でも、無審査で通す答えは返さない。
  */
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { performance } from "node:perf_hooks"
 import { Audit, auditPath } from "./audit.ts"
 import { DEFAULT_ACTIONS, matchesAction, parseConfig } from "./config.ts"
 import { redact } from "./redact.ts"
 import { describe, explain, failure, message, review, STAGE_LABELS, type ReviewDeps } from "./review.ts"
 import { isProtectedPath } from "./safe/sensitive.ts"
-import { oneLine, type Status } from "./status.ts"
+import { displayCommand, oneLine, type Status } from "./status.ts"
 import { textDecisions } from "./text.ts"
 import type { Effect } from "./types.ts"
 import { directApis, type DirectApis } from "./hosts/api.ts"
-import { StatusLog, statusPath } from "./hosts/board.ts"
+import { methodsPath, readMethod, recentVerdict, saveMethod, StatusLog, statusPath, type Recorded } from "./hosts/board.ts"
+import { isRecord } from "./json.ts"
 import { HOSTS, readHookInput, toTarget, type Host, type HookInput, type Target } from "./hosts/input.ts"
 import { isMain, readJsonStdin } from "./hosts/main.ts"
 import { configPath, loadSettings } from "./hosts/settings.ts"
@@ -37,8 +38,8 @@ export type HookOutput = Record<string, unknown> | undefined
 
 const isTarget = (actions: readonly string[], target: Target) =>
   matchesAction(actions, target.operation.action) &&
-  // 通常の編集は審査しない。
-  (target.operation.action !== "edit" || target.resources.some(isProtectedPath))
+  // 通常の編集は審査しない。変更するファイルを読み取れない編集（形の変わった apply_patch など）は審査する。
+  (target.operation.action !== "edit" || target.resources.length === 0 || target.resources.some(isProtectedPath))
 
 /** 画面に出す状態。Codexの PreToolUse は確認を返せず拒否になるので、実際の結果に合わせる。 */
 const shown = (host: Host, event: string, effect: Effect): Effect =>
@@ -51,15 +52,24 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
   try {
     input = readHookInput(raw)
   } catch (error) {
-    return respond(host, "PreToolUse", "ask", failure(describe(error)).reason)
+    // 読めた範囲でイベントを合わせる（違う名前で返すと、CLIに無視されることがある）。
+    const named = isRecord(raw) && raw.hook_event_name === "PermissionRequest" ? "PermissionRequest" : "PreToolUse"
+    return respond(host, named, "ask", failure(describe(error)).reason)
   }
   const event = input.hook_event_name
   const start = performance.now()
   const log = new StatusLog(statusPath(host, input.session_id, env))
   let base: Pick<Status, "id" | "sessionID" | "action" | "command" | "mode"> | undefined
-  const notify = (state: Status["state"], reason: string, source: Status["source"]) => {
+  const notify = (state: Status["state"], reason: string, source: Status["source"], extra: Partial<Recorded> = {}) => {
     if (base)
-      log.write({ ...base, state, reason: oneLine(redact(reason)), source, elapsedMs: Math.round(performance.now() - start) })
+      log.write({
+        ...base,
+        state,
+        reason: oneLine(redact(reason)),
+        source,
+        elapsedMs: Math.round(performance.now() - start),
+        ...extra,
+      })
   }
   /** 審査できなかったとき。 */
   const fail = (reason: string) => {
@@ -74,8 +84,7 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       id: randomUUID(),
       sessionID: input.session_id,
       action: operation.action,
-      // 秘匿処理を先にする（先に切ると、途中で切れた秘密が規則に当たらず残る）。
-      command: oneLine(redact(operation.content)),
+      command: displayCommand(operation.content),
       mode: "enforce",
     }
     const loaded = await loadSettings(options.configPath ?? configPath(env))
@@ -88,18 +97,33 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     const { config } = parsed
     if (!isTarget(config.actions, target) || !loaded.ok) return undefined
     base = { ...base, mode: config.mode }
+    const digest = digestOf(operation)
+    // Codexは承認が要る操作で、実行の前（PreToolUse）と承認の画面の前（PermissionRequest）の2回呼ぶ。
+    // 直前に同じ操作を許可していれば、審査も件数もくり返さない。
+    if (host === "codex" && event === "PermissionRequest" && config.mode === "enforce") {
+      const earlier = await recentVerdict(log.path, digest, Date.now())
+      if (earlier) return config.resolveAsk ? respond(host, event, "allow", earlier) : undefined
+    }
 
     const apis = (options.apis ?? ((providers) => directApis(providers, env)))(loaded.settings.providers)
+    // フックは呼ばれるたびに別のプロセスなので、auto で分かった方式をファイルに覚えておく。
+    const methods = methodsPath(env)
+    const model = modelName(config.model)
+    const known = config.method === "auto" ? await readMethod(methods, model) : undefined
     const deps: ReviewDeps = {
       config,
-      detected: {},
+      detected: known === undefined ? {} : { method: known },
       decisions: apis.decisions,
       text: textDecisions(apis.text),
       sessions: transcriptReader(host, input.transcript_path),
     }
     const verdict = await review(deps, input.session_id, operation, (stage) => notify("reviewing", STAGE_LABELS[stage], ""))
+    if (deps.detected.method !== undefined && deps.detected.method !== known) await saveMethod(methods, model, deps.detected.method)
     const elapsedMs = Math.round(performance.now() - start)
-    notify(config.mode === "observe" ? verdict.effect : shown(host, event, verdict.effect), explain(verdict), verdict.source)
+    notify(config.mode === "observe" ? verdict.effect : shown(host, event, verdict.effect), explain(verdict), verdict.source, {
+      digest,
+      event,
+    })
     if (config.audit)
       await new Audit(auditPath(env), config.auditCommands)
         .write({
@@ -122,6 +146,13 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     await log.flush()
   }
 }
+
+/** 同じ操作かを見分ける値。短い秘密を総当たりで確かめられないよう、伏せた後の内容から作る。 */
+const digestOf = (operation: { action: string; content: string; directory: string }) =>
+  createHash("sha256")
+    .update(`${operation.action}\n${operation.directory}\n${redact(operation.content)}`)
+    .digest("hex")
+    .slice(0, 32)
 
 const modelName = (model: { providerID: string; id: string; variant?: string }) =>
   `${model.providerID}/${model.id}${model.variant === undefined ? "" : `#${model.variant}`}`
@@ -168,7 +199,8 @@ async function main(argv: readonly string[]): Promise<void> {
   const host = argv[0] as Host
   const at = argv.indexOf("--config")
   const config = at >= 0 ? argv[at + 1] : undefined
-  if (!HOSTS.includes(host)) {
+  // --config の値が無いときに、黙って既定の設定を使わない（終了コード2は、どちらのCLIでも実行を止める）。
+  if (!HOSTS.includes(host) || (at >= 0 && (config === undefined || config === "" || config.startsWith("--")))) {
     process.stderr.write(`使い方: node src/hook.ts <${HOSTS.join("|")}> [--config <設定ファイル>]\n`)
     process.exitCode = 2
     return

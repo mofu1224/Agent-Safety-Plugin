@@ -150,9 +150,9 @@ test("Claude Codeの1行は、どの幅でもはみ出さず、制御文字を�
   log.write(status({ state: "deny", command: `日本語 \u001b[31m\n${"x".repeat(400)}`, reason: "元に戻せない変更（97%）・承認なし（3%）" }))
   await log.flush()
   const view = await currentView(path)
-  for (const columns of [1, 20, 40, 60, 80, 120, 300]) {
+  for (const columns of [1, 5, 12, 20, 40, 60, 80, 120, 300]) {
     const line = stripVTControlCharacters(statusLine(view, columns))
-    assert.ok(textWidth(line) <= Math.max(10, columns - 4), `${columns}: ${textWidth(line)}`)
+    assert.ok(textWidth(line) <= Math.max(1, columns - 4), `${columns}: ${textWidth(line)}`)
     assert.ok(!/\p{Cc}/u.test(line))
   }
   const wide = stripVTControlCharacters(statusLine(view, 120))

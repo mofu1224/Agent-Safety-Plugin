@@ -8,12 +8,14 @@ import { homedir } from "node:os"
 import { createInterface } from "node:readline"
 import { currentView, statusPath } from "./hosts/board.ts"
 import { isMain } from "./hosts/main.ts"
-import type { Tone, View } from "./view.ts"
+import { fit, type Tone, type View } from "./view.ts"
 import { record, type Json } from "./json.ts"
 
 export const TOOL = "status"
 const URI = "ui://agent-safety-plugin/status"
 const STATE_KEY = "com.openai/codex-statusline-state"
+/** 版。package.json と揃っていることを試験で確かめる。 */
+const VERSION = "2.3.0"
 
 type Env = Readonly<Record<string, string | undefined>>
 const string = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined)
@@ -31,9 +33,14 @@ export function builtinItems(state: Json, home = homedir()): { color: string; va
   const context = record(record(thread.usage).context)
   const name = string(model.display_name)
   const level = string(model.reasoning_level)
-  const used = typeof context.used_percentage === "number" ? context.used_percentage : undefined
+  // Codexの標準の表示と同じく、0〜100の整数で出す。
+  const raw = context.used_percentage
+  const used = typeof raw === "number" && Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : undefined
   const cwd = string(record(thread.workspace).cwd)
-  const inside = cwd !== undefined && home !== "" && cwd.toLowerCase().startsWith(home.toLowerCase())
+  // Windowsのパスは、区切り（\ と /）と大文字・小文字の違いを同じとみなす。
+  const windows = /^([A-Za-z]:)?[\\/]{1,2}/.test(home) && /^[A-Za-z]:|^\\\\/.test(home)
+  const same = (path: string) => (windows ? path.replaceAll("/", "\\").toLowerCase() : path)
+  const inside = cwd !== undefined && home !== "" && same(cwd).startsWith(same(home))
   const version = string(record(state.app).cli_version)
   const values: Record<string, [string, string | undefined]> = {
     model: ["status-model", name],
@@ -50,20 +57,23 @@ export function builtinItems(state: Json, home = homedir()): { color: string; va
   }
   const items = record(state.config).statusline_items
   return (Array.isArray(items) ? items : []).flatMap((item) => {
-    const [color, value] = values[String(item)] ?? []
+    const key = String(item)
+    const [color, value] = Object.hasOwn(values, key) ? (values[key] ?? []) : []
     return color !== undefined && value !== undefined ? [{ color, value }] : []
   })
 }
 
 /** 続いた空白は1つに詰められるので、記号で区切る。 */
 const SEPARATOR = " · "
+/** 長い理由で件数が行の外へ押し出されないよう、状態と理由はこの幅までにする。 */
+const LABEL_WIDTH = 60
 
 /** 1行目にCodexの標準の項目、2行目に審査の状態。幅が足りなければ、末尾のコマンドから欠ける。 */
 export function statusTree(view: View, state: Json, home?: string): Json {
   const line = (children: unknown[]) => ({ type: "text", props: { maxLines: 1, preserveWhitespace: true }, children })
   const items = builtinItems(state, home).flatMap(({ color, value }, index) => [...(index > 0 ? [SEPARATOR] : []), text(color, value)])
   const review = [
-    text(COLORS[view.tone], view.label),
+    text(COLORS[view.tone], fit(view.label, LABEL_WIDTH)),
     SEPARATOR,
     text("status-metadata", view.summary),
     ...(view.command === "" ? [] : [SEPARATOR, view.command]),
@@ -83,7 +93,7 @@ export async function respond(message: unknown, env: Env = process.env): Promise
         // 使う機能（ツールとリソースの一覧と読み取り）は版で変わらないので、相手の版に合わせる。
         protocolVersion: string(input.protocolVersion) ?? "2025-06-18",
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: "agent-safety-plugin", version: "2.3.0" },
+        serverInfo: { name: "agent-safety-plugin", version: VERSION },
       })
     case "ping":
       return result({})
@@ -120,14 +130,27 @@ export async function respond(message: unknown, env: Env = process.env): Promise
   }
 }
 
+/** 1行を処理する。どんな入力でもサーバーを止めない（止まると、以後の表示が出なくなる）。 */
+export async function handleLine(line: string, env: Env = process.env): Promise<Json | undefined> {
+  if (line.trim() === "") return undefined
+  let message: unknown
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return { jsonrpc: "2.0", id: null, error: { code: -32700, message: "JSONとして読めません" } }
+  }
+  // 一括の要求は使わない。
+  if (Array.isArray(message)) return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "一括の要求には対応していません" } }
+  try {
+    return await respond(message, env)
+  } catch (error) {
+    const id = record(message).id
+    return id === undefined ? undefined : { jsonrpc: "2.0", id, error: { code: -32603, message: String(error).slice(0, 200) } }
+  }
+}
+
 if (isMain(import.meta.url))
   for await (const line of createInterface({ input: process.stdin })) {
-    let message: unknown
-    try {
-      message = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const reply = await respond(message)
+    const reply = await handleLine(line)
     if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`)
   }

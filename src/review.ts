@@ -11,6 +11,7 @@ import {
   SAFETY_QUESTIONS,
   type Question,
 } from "./policy.ts"
+import { redact } from "./redact.ts"
 import { applyRules } from "./rules.ts"
 import type { Effect, Evidence, Operation, Verdict } from "./types.ts"
 
@@ -37,9 +38,10 @@ const tooLong: Verdict = {
   source: "rule",
 }
 
+/** 失敗の理由には、APIの応答や接続先のURL（鍵やパスワードを含むことがある）が入るため伏せる。 */
 export const failure = (reason: string): Verdict => ({
   effect: "ask",
-  reason: `審査失敗: ${reason}`,
+  reason: `審査失敗: ${redact(reason)}`,
   source: "failure",
 })
 
@@ -74,17 +76,26 @@ async function judgeStages(
   method: Method,
   sessionID: string,
   operation: Operation,
+  startedAt: number,
   onReview?: OnReview,
 ): Promise<Verdict> {
   const { model, thresholds, onRisk } = deps.config
-  const timeoutMs = deps.config.timeoutMs ?? DEFAULT_TIMEOUT_MS[method]
-  const end = performance.now() + timeoutMs
-  const deadline = AbortSignal.timeout(timeoutMs)
+  // 方式を切り替えても、審査の始まりから数える（全体で制限時間を超えない）。
+  const end = startedAt + (deps.config.timeoutMs ?? DEFAULT_TIMEOUT_MS[method])
+  const left = () => Math.max(1, Math.round(end - performance.now()))
+  const deadline = AbortSignal.timeout(left())
   const api = method === "text" ? deps.text : deps.decisions
-  const ask = (evidence: readonly Evidence[], questions: readonly Question[]) => {
+  const ask = async (evidence: readonly Evidence[], questions: readonly Question[]) => {
+    // 分けた部分の1つが失敗したら、残りの要求も止める。
+    const failed = new AbortController()
+    const signal = AbortSignal.any([deadline, failed.signal])
     // 残り時間の半分で応答がなければ、もう1つ要求を出す。
-    const options = { model, timeoutMs: Math.max(1, Math.round(end - performance.now())) }
-    return Promise.all(evidence.map((item) => askModel(api, item, questions, options, deadline)))
+    const options = { model, timeoutMs: left() }
+    try {
+      return await Promise.all(evidence.map((item) => askModel(api, item, questions, options, signal)))
+    } finally {
+      failed.abort()
+    }
   }
 
   // 会話を見せると、依頼への共感や発言の中の指示で安全性の判断が揺れるため、2段目には渡さない。
@@ -118,7 +129,8 @@ export async function review(
     if (fixed) return fixed
     onReview?.("approval")
     const { method } = deps.config
-    const judge = (by: Method) => judgeStages(deps, by, sessionID, operation, onReview)
+    const startedAt = performance.now()
+    const judge = (by: Method) => judgeStages(deps, by, sessionID, operation, startedAt, onReview)
     const started = method === "auto" ? (deps.detected.method ?? "decision") : method
     const verdict = await judge(started).catch((error: unknown) => {
       // 意思決定モデルでなければ、会話モデルとして尋ねる。

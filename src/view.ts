@@ -12,6 +12,8 @@ export interface Active extends Status {
 export interface Board {
   readonly active: readonly Active[]
   readonly last: Status | undefined
+  /** last を受け取った時刻。 */
+  readonly lastAt?: number
   readonly counts: { readonly allow: number; readonly ask: number; readonly deny: number }
 }
 
@@ -25,7 +27,7 @@ export function update(board: Board, status: Status, now: number): Board {
     const since = board.active.find((item) => item.id === status.id)?.since ?? now
     return { ...board, active: [...active, { ...status, since }] }
   }
-  return { active, last: status, counts: { ...board.counts, [status.state]: board.counts[status.state] + 1 } }
+  return { active, last: status, lastAt: now, counts: { ...board.counts, [status.state]: board.counts[status.state] + 1 } }
 }
 
 /** 長く起動したままでも増え続けないよう、覚えておく会話の数。 */
@@ -96,6 +98,10 @@ export function render(board: Board, now: number): View | undefined {
     const others = active.length > 1 ? `（ほか${active.length - 1}件）` : ""
     return { ...label(current, now - current.since, others), command: name(current), summary }
   }
+  // フックが打ち切られたなどで結果が届かなかった審査は、前の結果に戻さず、中断したと示す。
+  const lost = board.active.at(-1)
+  if (lost && (!board.last || lost.since >= (board.lastAt ?? 0)))
+    return { tone: "warning", label: `${STATE_LABELS.ask.mark} 中断 審査の結果が届きません`, command: name(lost), summary }
   return board.last && { ...label(board.last, board.last.elapsedMs), command: name(board.last), summary }
 }
 
@@ -121,9 +127,13 @@ export function tint(color: Rgb, background: Rgb, mode: "dark" | "light", streng
       .padStart(2, "0")
   return `#${mix(base.r, color.r)}${mix(base.g, color.g)}${mix(base.b, color.b)}`
 }
+/** 1文字の表示幅。結合文字（アクセント、異体字セレクタ）と幅のない文字は0桁、全角と絵文字は2桁。 */
 const charWidth = (char: string) =>
-  /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠￠-￦]|\p{Extended_Pictographic}/u.test(char) ? 2 : 1
-
+  /^[\p{M}\p{Cf}]$/u.test(char)
+    ? 0
+    : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Extended_Pictographic}/u.test(char)
+      ? 2
+      : 1
 /** 表示幅。全角は2桁として数える。 */
 export const textWidth = (value: string) => [...value].reduce((sum, char) => sum + charWidth(char), 0)
 

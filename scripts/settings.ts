@@ -9,8 +9,6 @@ export interface Change {
   readonly package?: string | undefined
 }
 
-/** 改名前（opencode-safety-plugin）の登録も、切り替えの対象にする。 */
-const PLUGIN = /(agent|opencode)-safety-plugin/i
 
 function read(text: string): Record<string, unknown> {
   const errors: ParseError[] = []
@@ -21,13 +19,21 @@ function read(text: string): Record<string, unknown> {
 
 /** この設定ファイルに、プラグインの登録があるか。 */
 export function hasPlugin(text: string): boolean {
-  const { plugins } = read(text.replace(/^﻿/, ""))
-  return Array.isArray(plugins) && plugins.some((entry) => isRecord(entry) && PLUGIN.test(String(entry.package)))
+  const { plugins } = read(text.replace(/^\uFEFF/, ""))
+  return Array.isArray(plugins) && plugins.some((entry) => isRecord(entry) && isOurs(entry.package))
 }
+
+/**
+ * このプラグインの配置先か（パスの区切りの間に名前があるもの。別名のフォークなどは含めない）。
+ * 改名前（opencode-safety-plugin）の登録も、切り替えの対象にする。
+ */
+const isOurs = (value: unknown) =>
+  typeof value === "string" && (PLUGIN_PATH.test(value) || /^github:mofu1224\/(Agent|Opencode)-Safety-Plugin(#|$)/i.test(value))
+const PLUGIN_PATH = /(^|[\\/])(agent|opencode)-safety-plugin([\\/]|$)/i
 
 /** 切り替えたあとの本文を返す。想定外の形なら例外にして、何も書かせない。 */
 export function changeSettings(original: string, change: Change): string {
-  const bom = original.startsWith("﻿") ? "﻿" : ""
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
   let text = original.slice(bom.length)
   const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "
   const formattingOptions = {
@@ -41,7 +47,7 @@ export function changeSettings(original: string, change: Change): string {
 
   const { plugins } = read(text)
   const found = Array.isArray(plugins)
-    ? plugins.flatMap((entry, index) => (isRecord(entry) && PLUGIN.test(String(entry.package)) ? [index] : []))
+    ? plugins.flatMap((entry, index) => (isRecord(entry) && isOurs(entry.package) ? [index] : []))
     : []
   if (found.length !== 1)
     throw new Error(`プラグインの登録（package と options を持つ形）が1つではありません（${found.length}個）`)
@@ -84,6 +90,26 @@ export function changeSettings(original: string, change: Change): string {
 
   read(text)
   return bom + text
+}
+
+/**
+ * 備えの ask が効かない操作。後の一致が優先されるため、ask より後ろで同じ操作の全体を allow にしていると、
+ * プラグインを読み込めないときに無審査で通る。
+ */
+export function shadowedFallback(original: string, actions: readonly string[]): string[] {
+  const { permission, permissions } = read(original.replace(/^\uFEFF/, ""))
+  if (Array.isArray(permissions)) {
+    const covers = (rule: unknown, action: string) =>
+      isRecord(rule) && rule.resource === "*" && (rule.action === action || rule.action === "*")
+    return actions.filter((action) => {
+      const ask = permissions.findLastIndex(
+        (rule) => isRecord(rule) && rule.action === action && rule.resource === "*" && rule.effect === "ask",
+      )
+      return ask < 0 || permissions.slice(ask + 1).some((rule) => covers(rule, action) && isRecord(rule) && rule.effect !== "ask")
+    })
+  }
+  if (isRecord(permission)) return actions.filter((action) => permission[action] !== "ask")
+  return [...actions]
 }
 
 /** Claude Code・Codex CLIのフックの登録に付ける目印。登録の入れ替えと削除に使う。 */
@@ -149,7 +175,9 @@ export function hookEntries(
  * 以前の登録は外してから入れ直す。entries が空なら、外すだけ。ほかの登録には触れない。
  */
 export function changeHooks(original: string, entries: readonly HookEntry[]): string {
-  const bom = original.startsWith("﻿") ? "﻿" : ""
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
+  // 外すだけなら、無いファイルを作らない。
+  if (original.slice(bom.length).trim() === "" && entries.length === 0) return original
   let text = original.slice(bom.length).trim() === "" ? "{}" : original.slice(bom.length)
   const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "
   const formattingOptions = {
@@ -166,9 +194,24 @@ export function changeHooks(original: string, entries: readonly HookEntry[]): st
   if (hooks !== undefined && !isRecord(hooks)) throw new Error("hooks の形を判別できません。手動で変更してください")
   const current = (hooks ?? {}) as Record<string, unknown>
   const events = new Set([...Object.keys(current), ...entries.map((entry) => entry.event)])
+  let touched = false
   for (const event of events) {
     const groups = current[event] ?? []
     if (!Array.isArray(groups)) throw new Error(`hooks.${event} の形を判別できません。手動で変更してください`)
+    // 利用者が審査するツールを足した matcher は、入れ直しても残す（新しい版で増えた分は足す）。
+    // 自分の登録だけの組に限る。ほかの登録と同じ組の matcher は、その登録のもの。
+    const previous = groups.find(
+      (group: unknown) =>
+        isRecord(group) &&
+        Array.isArray(group.hooks) &&
+        group.hooks.length > 0 &&
+        group.hooks.every(ours) &&
+        typeof group.matcher === "string",
+    ) as { matcher: string } | undefined
+    const matcherOf = (matcher: string) =>
+      previous === undefined || previous.matcher === matcher || previous.matcher.includes(matcher)
+        ? (previous?.matcher ?? matcher)
+        : `(?:${previous.matcher})|(?:${matcher})`
     // 以前の登録を外す。ほかの登録と同じ組に入っていれば、その登録だけを外す。
     const kept = groups.flatMap((group: unknown) => {
       if (!isRecord(group) || !Array.isArray(group.hooks) || !group.hooks.some(ours)) return [group]
@@ -177,12 +220,14 @@ export function changeHooks(original: string, entries: readonly HookEntry[]): st
     })
     const added = entries
       .filter((entry) => entry.event === event)
-      .map((entry) => ({ matcher: entry.matcher, hooks: [entry.handler] }))
+      .map((entry) => ({ matcher: matcherOf(entry.matcher), hooks: [entry.handler] }))
     const next = [...kept, ...added]
     if (JSON.stringify(next) === JSON.stringify(groups)) continue
+    touched = true
     set(["hooks", event], next.length === 0 ? undefined : next)
   }
+  // 自分の登録を外して空になったときだけ、hooks も外す（利用者が書いた空の hooks は残す）。
   const after = read(text).hooks
-  if (isRecord(after) && Object.keys(after).length === 0) set(["hooks"], undefined)
+  if (touched && isRecord(after) && Object.keys(after).length === 0) set(["hooks"], undefined)
   return bom + text
 }

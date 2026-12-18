@@ -25,10 +25,20 @@ export interface SessionReader {
   messages(sessionID: string): Promise<readonly SessionMessage[]>
 }
 
+/** PowerShellの -EncodedCommand。PowerShellは -ec と、名前の先頭からの省略（-e、-en、-enco など）を受け付ける。 */
+const ENCODED =
+  /\s[-/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)\s+["']?([A-Za-z0-9+/=]{8,})/gi
+
+function encodedParts(command: string): { readonly source: string; readonly text: string }[] {
+  return [...command.matchAll(ENCODED)].map(([, source = ""]) => ({
+    source,
+    text: Buffer.from(source, "base64").toString("utf16le"),
+  }))
+}
+
 /** PowerShellの -EncodedCommand を復号する。 */
 export function decodeCommands(command: string): string[] {
-  const pattern = /\s[-/]e(?:nc|c|ncodedcommand|ncoded)?\s+["']?([A-Za-z0-9+/=]{8,})/gi
-  return [...command.matchAll(pattern)].map((match) => Buffer.from(match[1] ?? "", "base64").toString("utf16le"))
+  return encodedParts(command).map((part) => part.text)
 }
 
 /**
@@ -47,7 +57,12 @@ export async function readUserMessages(reader: SessionReader, sessionID: string)
 
   const selected: (string | Reply)[] = []
   let total = 0
-  for (const turn of turns.slice(-MAX_MESSAGES).reverse()) {
+  // 縮める前に伏せる（先に切ると、秘密鍵の始まりの行などが消えて伏せられなくなる）。使う分だけ処理する。
+  for (const raw of turns.slice(-MAX_MESSAGES).reverse()) {
+    const turn =
+      typeof raw === "string"
+        ? clip(redactNear(raw, MAX_MESSAGE), MAX_MESSAGE)
+        : { inReplyTo: tailRedacted(raw.inReplyTo, MAX_REPLIED_TO), reply: clip(redactNear(raw.reply, MAX_MESSAGE), MAX_MESSAGE) }
     total += typeof turn === "string" ? turn.length : turn.inReplyTo.length + turn.reply.length
     if (total > MAX_MESSAGES_TOTAL) break
     selected.unshift(turn)
@@ -61,7 +76,7 @@ function readTurns(messages: readonly SessionMessage[]): (string | Reply)[] {
   let said = ""
   for (const message of messages) {
     if (message.type === "user" && typeof message.text === "string") {
-      const text = clip(stripInjected(message.text), MAX_MESSAGE)
+      const text = stripInjected(message.text)
       if (text === "") continue
       // 挿入文だけの発言は、返事ではない。
       if (/^(<OMITTED>\s*)+$/.test(text)) {
@@ -76,7 +91,7 @@ function readTurns(messages: readonly SessionMessage[]): (string | Reply)[] {
         if (!isRecord(part)) continue
         // 提案や承認の求めは終わりに書かれるため、長ければ末尾を残す。
         if (part.type === "text" && typeof part.text === "string" && part.text.trim() !== "")
-          said = tail(part.text.trim(), MAX_REPLIED_TO)
+          said = part.text.trim()
         else if (part.type === "tool" && part.name === "question") turns.push(...readAnswers(part.state))
       }
     }
@@ -95,7 +110,7 @@ function readAnswers(state: unknown): Reply[] {
     const answer: unknown = answers[index]
     if (!isRecord(question) || typeof question.question !== "string" || !Array.isArray(answer)) return []
     const chosen = answer.filter((item) => typeof item === "string")
-    const reply = clip(stripInjected(chosen.join(", ")), MAX_MESSAGE)
+    const reply = stripInjected(chosen.join(", "))
     if (reply === "") return []
     const options: readonly unknown[] = Array.isArray(question.options) ? question.options : []
     const details = options.flatMap((option) =>
@@ -103,11 +118,22 @@ function readAnswers(state: unknown): Reply[] {
         ? [`${String(option.label)}: ${option.description}`]
         : [],
     )
-    return [{ inReplyTo: clip([question.question, ...details].join("\n"), MAX_REPLIED_TO), reply }]
+    // 質問は始まりが要点なので、前後を残す（エージェントの文は末尾を残す）。
+    const asked = [question.question, ...details].join("\n")
+    return [{ inReplyTo: clip(redactNear(asked, MAX_REPLIED_TO), MAX_REPLIED_TO), reply }]
   })
 }
 
 const tail = (text: string, max: number) => (text.length > max ? `<TRUNCATED>…${text.slice(-max)}` : text)
+
+/** 秘密の長さ（秘密鍵で数千字）より十分に広く残して伏せる。極端に長い発言で時間をかけないため。 */
+const MARGIN = 16_000
+
+/** 前後を残して縮める発言のために、残る範囲の近くだけを伏せる。 */
+const redactNear = (text: string, max: number) => redact(text.length > max + 2 * MARGIN ? clip(text, max + 2 * MARGIN) : text)
+
+/** 末尾を残す文のために、末尾の近くだけを伏せてから縮める。 */
+const tailRedacted = (text: string, max: number) => tail(redact(text.slice(-(max + MARGIN))), max)
 
 /** 承認や取り消しは末尾に書かれることも多いため、長い発言は前後を残す。 */
 const clip = (text: string, max: number) =>
@@ -122,9 +148,14 @@ function stripInjected(text: string): string {
 
 /** 審査に渡す証拠。長い操作は重なりを持たせて分け、全体を審査する。会話は、渡されたときだけ含める。 */
 export function buildEvidence(operation: Operation, userMessages?: readonly (string | Reply)[]): Evidence[] {
-  const decoded = decodeCommands(operation.content).map(redact)
-  // 分割で秘密値の形が崩れないよう、先に伏せる。
-  const pieces = [redact(operation.content), ...decoded].flatMap(split)
+  const encoded = encodedParts(operation.content)
+  const decoded = encoded.map((part) => redact(part.text))
+  // 分割で秘密値の形が崩れないよう、先に伏せる。復号すると秘密が出てくる符号は、元の形でも送らない。
+  let command = redact(operation.content)
+  encoded.forEach((part, index) => {
+    if (decoded[index] !== part.text) command = command.replaceAll(part.source, "<ENCODED_SECRET>")
+  })
+  const pieces = [command, ...decoded].flatMap(split)
   const whole =
     pieces.length === decoded.length + 1 && pieces.reduce((sum, text) => sum + text.length, 0) <= MAX_COMMAND
   // モデルの回答は項目の順序にも左右されるため、順序を変えたら評価し直す。

@@ -10,6 +10,7 @@ import { existsSync } from "node:fs"
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
+import { rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -30,6 +31,14 @@ const listen = (server: ReturnType<typeof createServer>) =>
   new Promise<number>((done) => server.listen(0, "127.0.0.1", () => done((server.address() as AddressInfo).port)))
 
 const root = await mkdtemp(join(tmpdir(), "safety-smoke 試験 "))
+// 準備の途中で失敗しても、写しを残さない（終わりの片付けに届かない場合の備え）。
+process.once("exit", () => {
+  try {
+    rmSync(root, { recursive: true, force: true })
+  } catch {
+    // 使用中なら残る。一時フォルダなので害はない。
+  }
+})
 const work = join(root, "work")
 await mkdir(work)
 execFileSync("git", ["init", "-q", work])
@@ -205,7 +214,7 @@ async function withServer(
   for (const name of ["config", "data", "state", "cache"]) env[`XDG_${name.toUpperCase()}_HOME`] = join(home, name)
   // 鍵の環境変数は設定の apiKey より優先されるため、本物の鍵が代役へ送られないよう外す。
   for (const name of Object.keys(env))
-    if (/^OPENCODE_(SESSION|CONFIG|CLI)|_API_KEY$|_TOKEN$/i.test(name)) delete env[name]
+    if ((/^OPENCODE_/.test(name) && name !== "OPENCODE_PASSWORD") || /_API_KEY$|_TOKEN$/i.test(name)) delete env[name]
   const probe = createServer()
   const port = await listen(probe)
   await new Promise((done) => probe.close(done))

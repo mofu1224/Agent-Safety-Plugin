@@ -60,8 +60,12 @@ export function parseSettings(data: unknown): SettingsResult {
     const apiKeyEnv = value.apiKeyEnv === undefined ? base?.apiKeyEnv : value.apiKeyEnv
     if (typeof api !== "string" || !API_KINDS.includes(api as ApiKind))
       return fail(`providers.${id}.api は ${API_KINDS.join("、")} のいずれかです`)
-    if (typeof baseURL !== "string" || !/^https?:\/\/\S+$/.test(baseURL))
+    if (typeof baseURL !== "string" || !/^https?:\/\/\S+$/.test(baseURL) || !URL.canParse(baseURL))
       return fail(`providers.${id}.baseURL は http か https のURLです`)
+    // URLに書いた認証情報は、エラーの文や記録に出やすい。鍵は環境変数かヘッダーで渡す。
+    const url = new URL(baseURL)
+    if (url.username !== "" || url.password !== "")
+      return fail(`providers.${id}.baseURL に認証情報を含めないでください（apiKeyEnv か headers を使います）`)
     if (apiKeyEnv !== undefined && apiKeyEnv !== null && (typeof apiKeyEnv !== "string" || apiKeyEnv === ""))
       return fail(`providers.${id}.apiKeyEnv は環境変数の名前です`)
     const headers = value.headers ?? base?.headers

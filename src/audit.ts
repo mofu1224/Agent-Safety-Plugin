@@ -47,10 +47,13 @@ export class Audit {
     const line = JSON.stringify({
       time: new Date().toISOString(),
       action: operation.action,
-      hash: createHash("sha256").update(operation.content).digest("hex").slice(0, 16),
+      // 短い秘密を総当たりで確かめられないよう、伏せた後の内容から作る。
+      hash: createHash("sha256").update(redact(operation.content)).digest("hex").slice(0, 16),
       ...(this.#includeCommand ? { command: redact(operation.content.slice(0, 20_000)).slice(0, 500) } : {}),
       complete: operation.complete,
       ...verdict,
+      // 失敗の理由には、APIの応答（鍵を含むことがある）が入る。
+      reason: redact(verdict.reason),
       ...rest,
     })
     this.#queue = this.#queue.then(() => this.#append(line)).catch(() => {})
@@ -58,7 +61,7 @@ export class Audit {
   }
 
   async #append(line: string): Promise<void> {
-    await mkdir(dirname(this.#path), { recursive: true })
+    await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 })
     const size = await stat(this.#path).then(
       (info) => info.size,
       () => 0,

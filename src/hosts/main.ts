@@ -11,7 +11,8 @@ export async function readJsonStdin(): Promise<unknown> {
   process.stdin.setEncoding("utf8")
   for await (const chunk of process.stdin) text += chunk
   try {
-    return JSON.parse(text)
+    // UTF-8 の BOM を付けて渡すシェルがある。
+    return JSON.parse(text.replace(/^\uFEFF/, ""))
   } catch {
     return undefined
   }

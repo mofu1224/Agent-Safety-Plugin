@@ -17,7 +17,7 @@ const GAP = "  "
 
 /** 左に状態と理由とコマンド、右端に件数。狭ければコマンド、件数の順に省く。 */
 export function statusLine(view: View, columns: number): string {
-  const width = Math.max(10, columns - MARGIN)
+  const width = Math.max(1, columns - MARGIN)
   const right = textWidth(view.summary)
   const room = width - right - GAP.length
   if (room < 12) return paint(COLORS[view.tone], fit(view.label, width))

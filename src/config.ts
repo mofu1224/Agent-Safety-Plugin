@@ -58,6 +58,8 @@ export const DEFAULT_ACTIONS: readonly string[] = [
   "unityMCP_batch_execute",
   "davinci-resolve_script_plugin",
   "davinci-resolve_fuse_plugin",
+  // Blenderの中でPython（os や subprocess も使える）を実行する。
+  "blender-mcp_execute_blender_code",
   // サーバー名によらず、シェルやコードを実行すると分かる名前のMCPツール。
   "*_shell",
   "*_bash",
@@ -74,7 +76,13 @@ export const DEFAULT_ACTIONS: readonly string[] = [
   "*_run_script",
   "*_execute_script",
   "*_execute_code",
+  "*_execute_*_code",
   "*_run_code",
+  "*_run_python*",
+  "*_execute_python*",
+  "*_eval",
+  "*_evaluate",
+  "*_repl",
 ]
 
 /** プラグインを読み込めないときに備え、基本設定を ask にしておく操作。 */
@@ -136,7 +144,7 @@ export function parseConfig(options: unknown): ConfigResult {
 
   if (!isRecord(thresholds)) return fail("thresholds がオブジェクトではありません")
   for (const [key, value] of Object.entries(thresholds)) {
-    if (!(key in DEFAULT_THRESHOLDS)) return fail(`未知のしきい値です: ${key}`)
+    if (!Object.hasOwn(DEFAULT_THRESHOLDS, key)) return fail(`未知のしきい値です: ${key}`)
     if (typeof value !== "number" || !(value > 0 && value <= 1))
       return fail(`しきい値 ${key} は 0 より大きく 1 以下です`)
   }

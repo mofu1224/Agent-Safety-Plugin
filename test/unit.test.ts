@@ -598,9 +598,12 @@ test("対象: サーバー名によらず、シェル相当のMCPを対象にす
     "desktop-commander_execute_command",
     "iterm_run_terminal_cmd",
     "x_PowerShell",
+    "blender-mcp_execute_blender_code",
+    "node_repl_eval",
+    "jupyter_run_python_cell",
   ])
     assert.ok(matchesAction(DEFAULT_ACTIONS, action), action)
-  for (const action of ["github_create_issue", "docs_search", "unityMCP_manage_script", "read"])
+  for (const action of ["github_create_issue", "docs_search", "unityMCP_manage_script", "read", "x_retrieval"])
     assert.ok(!matchesAction(DEFAULT_ACTIONS, action), action)
 })
 

@@ -56,7 +56,11 @@ async function readFirstLine(path: string): Promise<unknown> {
     const { bytesRead } = await file.read(buffer, 0, HEAD_BYTES, 0)
     const text = buffer.subarray(0, bytesRead).toString("utf8")
     const end = text.indexOf("\n")
-    return end < 0 ? undefined : parse([text.slice(0, end)])[0]
+    // 先頭の行を読み切れないと、サブエージェントかどうか分からない。親の依頼文を人の発言と取り違えないよう、失敗にする。
+    // 空の記録には発言も無いので、承認は得られない。
+    if (bytesRead === 0) return undefined
+    if (end < 0) throw new Error("会話記録の先頭を読めません")
+    return parse([text.slice(0, end)])[0]
   } finally {
     await file.close()
   }
@@ -80,6 +84,8 @@ const CLAUDE_OUTPUT = /<(local-command-stdout|local-command-stderr|bash-stdout|b
 
 export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
   const messages: SessionMessage[] = []
+  // 質問への回答として読むのは、AskUserQuestion の呼び出しへの結果だけ（ほかのツールの出力を回答と取り違えない）。
+  const asked = new Set<string>()
   for (const entry of entries) {
     if (!isRecord(entry)) continue
     if (entry.type === "system" && entry.subtype === "compact_boundary") {
@@ -92,7 +98,12 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
     const message = isRecord(entry.message) ? entry.message : undefined
     if (!message) continue
     if (entry.type === "user") {
-      const answers = claudeAnswers(entry.toolUseResult)
+      const results = Array.isArray(message.content)
+        ? message.content.flatMap((part: unknown) =>
+            isRecord(part) && part.type === "tool_result" && typeof part.tool_use_id === "string" ? [part.tool_use_id] : [],
+          )
+        : []
+      const answers = results.length > 0 && results.every((id) => asked.has(id)) ? claudeAnswers(entry.toolUseResult) : undefined
       if (answers) {
         messages.push(answers)
         continue
@@ -100,6 +111,9 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
       const text = claudeUserText(message.content)
       if (text !== undefined) messages.push({ type: "user", text })
     } else if (entry.type === "assistant" && Array.isArray(message.content)) {
+      for (const part of message.content)
+        if (isRecord(part) && part.type === "tool_use" && part.name === "AskUserQuestion" && typeof part.id === "string")
+          asked.add(part.id)
       const content = message.content.flatMap((part: unknown) =>
         isRecord(part) && part.type === "text" && typeof part.text === "string" ? [{ type: "text", text: part.text }] : [],
       )

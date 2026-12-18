@@ -71,10 +71,16 @@ test("表示: 並行する審査を数え、終わったものだけ外す", () 
   assert.equal(render(board, 400)?.summary, "許可1 拒否1 要確認0")
 })
 
-test("表示: 終了の知らせが来ない審査は残さない", () => {
+test("表示: 終了の知らせが来ない審査は、審査中のまま残さず、中断したと示す", () => {
   const board = update(EMPTY, status({}), 0)
-  assert.equal(render(board, STALE_MS), undefined)
+  const lost = render(board, STALE_MS)
+  assert.equal(lost?.tone, "warning")
+  assert.match(lost?.label ?? "", /^\? 中断/)
+  assert.equal(lost?.summary, "許可0 拒否0 要確認0")
   assert.equal(update(board, status({ id: "2" }), STALE_MS).active.length, 1)
+  // 後から結果が届いた審査があれば、そちらを出す。
+  const later = update(board, status({ id: "3", state: "allow", source: "model" }), 1000)
+  assert.match(render(later, STALE_MS + 1)?.label ?? "", /^✓ 許可/)
 })
 
 test("表示: 時間は長さに応じて ms・s・m で出す", () => {

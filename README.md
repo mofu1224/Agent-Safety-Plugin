@@ -96,7 +96,7 @@ opencode api get "/api/model?types=decision"
 
 ## 導入
 
-`opencode.json` か `opencode.jsonc` の `plugins` に、上の例のように `github:mofu1224/Agent-Safety-Plugin` を書きます。`#` に続けてコミットを指定すると、版を固定できます。プラグインは実行時の依存を持ちません。
+`opencode.json` か `opencode.jsonc` の `plugins` に、上の例のように `github:mofu1224/Agent-Safety-Plugin` を書きます。`#` に続けてコミットを指定すると、版を固定できます。プラグインは実行時の依存を持ちません（CLIの表示に使う `solid-js` と `@opentui` は、OpenCodeが用意します）。
 
 2.2.0で、Opencode-Safety-PluginからAgent-Safety-Pluginに改名しました。配置先・監査記録・設定の場所にある `opencode-safety-plugin` は、`agent-safety-plugin` に変わります。以前の監査記録は元の場所に残ります。`npm run mode` は、以前の名前の配置を指す登録も切り替えられます。
 
@@ -106,7 +106,7 @@ opencode api get "/api/model?types=decision"
 npm run deploy
 ```
 
-検査に通った版を `~/.local/share/agent-safety-plugin/<版>-<ハッシュ>` へ写します。開発フォルダを直接 `package` に指定すると、編集のたびに再読込されて読み込みに失敗し、無審査になることがあります。
+検査に通った版を `~/.local/share/agent-safety-plugin/<版>-<ハッシュ>`（`XDG_DATA_HOME` があればその下）へ写します。開発フォルダを直接 `package` に指定すると、編集のたびに再読込されて読み込みに失敗し、無審査になることがあります。
 
 配置した版は、隔離したOpenCodeで実動を確かめられます。OpenCodeを更新したときも実行してください。
 
@@ -128,7 +128,7 @@ npm run mode -- observe
 
 `enforce` は、シェルとシェル相当のMCPの基本設定も `ask` にします。プラグインを読み込めないときに、無審査ではなく人への確認になります。動いている間は、審査の結果だけで決まります。`--package <配置先>` を付けると使う版も差し替え、`--config <設定ファイル>` で対象を指定できます。
 
-リポジトリを複製せずに使うときは、読み込めないときの備えとして、`permissions` の先頭側に次を書いてください。シェル相当のMCPを使うなら、その操作名も足します。
+リポジトリを複製せずに使うときは、読み込めないときの備えとして、`permissions` の全体の規則（`"action": "*"`）より後ろに次を書いてください。後の一致が優先されるので、さらに後ろで同じ操作を `allow` にすると備えになりません（`npm run mode -- enforce` はこの場合に知らせます）。シェル相当のMCPを使うなら、その操作名も足します。
 
 ```jsonc
 { "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }] }
@@ -180,7 +180,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 | `thresholds` | `risk: 0.65`、`approval: 0.6`、`deny: 0.9` | 判定のしきい値。`approval` は1段目、`risk` は2段目、`deny` は2段目で秘密情報の漏えいを必ず拒否する確率。モデルを替えたら評価し直す |
 | `onRisk` | `deny` | 危険で承認のない操作の扱い。`ask` は人に確認する |
 | `actions` | シェル、シェル相当のMCP（`*_bash`・`*_execute_command` など名前で判断）、保護するファイルの編集（`edit`） | 審査する権限アクション。`*` を使える。名前から分からないMCPのツールは足す。指定すると既定の一覧を置き換える |
-| `safeCommands` | `[]` | モデルを通さずに許可するコマンド。全体が一致するものだけ。末尾の ` *` は、記号を含まない任意の引数を表す。`["./tool.cmd check", "./tool.cmd search *"]` のように書く |
+| `safeCommands` | `[]` | モデルを通さずに許可するコマンド。全体が一致するものだけ。末尾の ` *` は0個以上の引数を表す。ただし記号（`& | < > ^ % ! " ; $` など）・ワイルドカード（`* ? [`）を含むもの、`-` で始まるもの（オプション）、作業場所の外を指すもの（`/`・`\`・`~` で始まる、`C:` などのドライブ、パスの区切りとしての `..`）は当てはまらない。`["./tool.cmd check", "./tool.cmd search *"]` のように書く |
 | `resolveAsk` | `true` | 権限設定が `ask` の操作も、人に確認せずモデルに判断させる |
 | `audit` | `true` | 監査記録を残す |
 | `auditCommands` | `false` | 監査記録に、秘匿処理したコマンドを含める |
@@ -233,7 +233,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 | `headers` | 足すヘッダー |
 | `body` | 要求の本文に足す値（OpenRouterの経路の指定など） |
 
-意思決定モデルを使えるのは `api: "openrouter"` だけで、ほかは会話モデルとして尋ねます。フックは呼ばれるたびに別のプロセスで動き、`method: "auto"` で見分けた結果を覚えていません。会話モデルを使うときは `"method": "text"` を書いてください（毎回、意思決定APIを1回試すのを省けます）。変種（`#low` など）は、`openai` では `reasoning_effort`、`openrouter` では `reasoning.effort` として送ります。
+意思決定モデルを使えるのは `api: "openrouter"` だけで、ほかは会話モデルとして尋ねます。`method: "auto"` で見分けた結果は、モデルごとに状態の場所（`$XDG_STATE_HOME/agent-safety-plugin/status/methods.json`）に覚え、次の呼び出しからは試し直しません。変種（`#low` など）は、`openai` では `reasoning_effort`、`openrouter` では `reasoning.effort` として送ります。`anthropic` では変種を使いません。`baseURL` に認証情報（`https://user:pass@…`）は書けません。鍵は `apiKeyEnv` か `headers` で渡します。
 
 鍵の環境変数は、Claude CodeやCodexを起動する前に設定してください。鍵が無いと審査に失敗し、人の確認（Codexでは拒否）になります。
 
@@ -250,9 +250,11 @@ npm run hooks -- codex --package <配置先>
 - Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` に登録します。
 - Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
 - 同時に、[審査の状態の表示](#審査の状態の表示)も登録します。要らないときは `--no-status` を付けます。
-- `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` でフックの登録先を、`--status-file <設定ファイル>` で表示の登録先を変えられます。`--remove` で外します。
+- `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` でフックの登録先を、`--status-file <設定ファイル>` で表示の登録先を変えられます。`--remove` で外します。`--file` だけを指定したCodexでは、表示は登録しません。
+- 登録し直しても、登録したフックの `matcher` に自分で足したツールは残ります（新しい版で増えたツールは足されます）。
+- 表示を登録できないとき（配置先のパスに `'` がある、`config.toml` を書き換えられない形など）は、理由を出して、フックだけを登録します。
 
-登録した形のまま、各CLIと同じ起動の仕方でフックを動かして確かめられます。CLIを更新したときや、配置した版を使い始める前に実行してください。審査は接続済みのOpenCodeが中継し（`OPENCODE_BIN` は[開発](#開発)を参照）、`--offline` では代役が答えます。
+登録した形のまま、各CLIと同じ起動の仕方でフックと表示の入口を動かして確かめられます。CLIを更新したときや、配置した版を使い始める前に実行してください。審査は接続済みのOpenCodeが中継し（`OPENCODE_BIN` は[開発](#開発)を参照）、`--offline` では代役が答えます。`--model` は `openrouter/<モデル>` だけを受け付け、本物の鍵（`*_API_KEY`・`*_TOKEN`）はフックへ渡しません。
 
 ```sh
 npm run smoke:hooks -- --plugin <配置先>
@@ -284,7 +286,9 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 - 更新が約1秒ごとなので、短い審査では「審査中」が出ないまま結果になることがあります。審査している間は、各CLIもフックの実行中の表示を出します。
 - 「まだ審査なし」は、この会話で審査の記録がないことだけを表します。Codexでフックを信頼していないときも、この表示のままです。
 - Codexで出し直せる項目は、`model`・`model-with-reasoning`・`reasoning`・`current-dir`・`run-state`・`permissions`・`context-used`・`context-remaining`・`codex-version`・`thread-id`・`thread-name` です。ほかの項目は出ません。
-- Codexの件数は審査の回数です。承認が要る操作は、実行の前と承認の画面の前の2回数えます。
+- Codexは承認が要る操作で、実行の前と承認の画面の前の2回フックを呼びます。直前（2分以内）に同じ会話で同じ操作を許可していれば、2回目は審査し直さず、件数も1つと数えます。
+- フックが打ち切られるなどで結果が届かない審査は、約65秒後に「? 中断 審査の結果が届きません」と出します。
+- Claude Codeでも、許可を求める画面などが出ている間は、表示が隠れます。
 - 表示のために、秘匿処理をしたコマンド（先頭の300文字）と結果を、監査記録と同じ場所の `status` フォルダ（`$XDG_STATE_HOME/agent-safety-plugin/status`、未設定時は `~/.local/state` の下）に書きます。`auditCommands` が `false` でも書きます。3日間更新のない記録は消します。
 - Claude Codeの表示は、`node` の場所に空白などがあると（Windowsの `C:\Program Files\nodejs` など）、PATHにある `node` で動かします。フックより古い `node` がPATHにあると、表示だけが動きません。
 - Claude Codeをプラグインとして入れたときは、表示は登録されません。`statusLine` に `{ "type": "command", "command": "node <配置先>/src/statusline.ts agent-safety-plugin", "refreshInterval": 1 }` を書いてください。パスの区切りは `/` で、空白を含むパスは `'…'` で囲みます。末尾の `agent-safety-plugin` は目印で、これがあると `npm run hooks` で入れ替えと削除ができます。
@@ -311,6 +315,8 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 - 実行されるスクリプトファイルの中身は読みません。`npm test`、`./check.ps1`、`python tools/verify_x.py` のような、名前から検証と分かるものはモデルを通さないため、書き換えられたスクリプトもそのまま実行されます。
 - ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCode・Claude Code・Codex CLIとこのプラグインの設定だけを審査します。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
 - 固定規則で許可する `git status` などは、展開済みの信頼できないリポジトリの `.git/config` の影響を受けることがあります。
+- 作業場所の中に置いた道具（`./tools/git.exe` など）は、同じ名前の別物を置けるため、仮想環境（`.venv/Scripts`・`venv/bin` など）と `node_modules/.bin` のものだけを固定規則で許可します。`python -m` は決まったモジュールだけで、場所を指定した Python は仮想環境か標準のインストール先のものだけです。ほかはモデルの審査に回します。
+- 禁止の判定（システム全体の削除など）は、コマンドを構文として読んで行い、引用の中の文字列（コミットのメッセージなど）では拒否しません。`bash -c`・`pwsh -c`・`cmd /c`・`ssh`・`eval`・`Invoke-Expression` の中身と、`env`・`timeout`・`xargs`・`Start-Process` などが起動するコマンドも判定に含めます。
 - プロジェクト側の設定で無効化や上書きをされる可能性があります。信頼できないリポジトリは開かないでください。
 - 自動化は登録時に1回だけ審査され、以後の実行では審査されません。
 - 承認として読むのは、最上位の会話に書かれたユーザーの発言と、質問ツールへの回答だけです。OpenCodeでは、会話が圧縮されると、圧縮前の承認は読めません（Claude Code・Codex CLIは、記録に残っていれば読みます）。

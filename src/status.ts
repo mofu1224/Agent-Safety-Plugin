@@ -1,3 +1,4 @@
+import { redact } from "./redact.ts"
 import type { Effect } from "./types.ts"
 
 /** 画面へ知らせる、1つの審査の状態。サーバー側とCLI側で共有する。 */
@@ -62,6 +63,11 @@ export function isStatus(value: unknown): value is Status {
 }
 
 const MAX_COMMAND = 300
+/** 表示のために伏せる範囲。表示する先頭の300文字より、秘密の長さ（秘密鍵で数千字）だけ広く取る。 */
+const DISPLAY_SOURCE = 20_000
+
+/** 画面に出すコマンド。伏せてから縮める（先に切ると、途中で切れた秘密が規則に当たらず残る）。 */
+export const displayCommand = (content: string) => oneLine(redact(content.slice(0, DISPLAY_SOURCE)))
 
 /** 制御文字で画面を崩さないよう、1行の表示用の文字列にする。 */
 export function oneLine(value: string): string {

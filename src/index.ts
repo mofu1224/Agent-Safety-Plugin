@@ -7,7 +7,7 @@ import type { DecisionApi } from "./decision.ts"
 import { redact } from "./redact.ts"
 import { combine, describe, explain, failure, message, review, STAGE_LABELS, type ReviewDeps } from "./review.ts"
 import { isProtectedPath } from "./safe/sensitive.ts"
-import { oneLine, STATUS_RPC, type Status } from "./status.ts"
+import { displayCommand, oneLine, STATUS_RPC, type Status } from "./status.ts"
 import { textDecisions } from "./text.ts"
 
 /** 終了時に、実行中の審査と記録を待つ上限。 */
@@ -99,7 +99,7 @@ const plugin: Plugin.Plugin = {
           id: randomUUID(),
           sessionID: event.sessionID,
           action: operation.action,
-          command: channel ? oneLine(redact(operation.content)) : "",
+          command: channel ? displayCommand(operation.content) : "",
           mode: config.mode,
         }
         const verdict = await review(deps, event.sessionID, operation, (stage) =>

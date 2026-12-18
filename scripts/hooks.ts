@@ -92,14 +92,27 @@ async function main() {
   // 同じファイルなら、フックを足した後の内容に表示を足す（別々に書くと、後の書き込みがフックを消す）。
   const same = statusSource !== undefined && samePath(statusSource.path, hooks.path)
   const status = same ? { path: hooks.path, text: hooksText } : statusSource
-  const change =
-    status &&
-    (host === "claude"
-      ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(process.execPath, display))
-      : changeCodexStatus(
-          status.text,
-          remove ? undefined : { node: process.execPath, script: display, stateHome: process.env.XDG_STATE_HOME ? resolve(process.env.XDG_STATE_HOME) : undefined },
-        ))
+  // 表示を登録できなくても、審査のフックは登録する（表示は無くても審査は動く）。
+  let change: ReturnType<typeof changeClaudeStatus> | undefined
+  try {
+    change =
+      status &&
+      (host === "claude"
+        ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(process.execPath, display))
+        : changeCodexStatus(
+            status.text,
+            remove
+              ? undefined
+              : {
+                  node: process.execPath,
+                  script: display,
+                  stateHome: process.env.XDG_STATE_HOME ? resolve(process.env.XDG_STATE_HOME) : undefined,
+                },
+          ))
+  } catch (error) {
+    console.warn(`審査の表示は登録できませんでした（フックは登録します）: ${error instanceof Error ? error.message : String(error)}`)
+    change = undefined
+  }
 
   const verb = remove ? "外しました" : "登録しました"
   const wroteHooks = await write(hooks, same && change ? change.text : hooksText)
