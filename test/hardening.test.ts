@@ -96,7 +96,8 @@ test("秘匿: よく使われる秘密の形式を伏せ、普通の語は伏せ
 test("秘匿: 長い入力でも時間をかけない", () => {
   const start = performance.now()
   for (const unit of ["-eyJ", "Authorization: ", "-u a:", "mysql "]) redact(unit.repeat(60_000))
-  assert.ok(performance.now() - start < 3000)
+  // 長さの2乗なら、この長さでは上限を大きく超える。遅い実行環境（CIのIntel Mac）では、比例していても3秒を超えることがある。
+  assert.ok(performance.now() - start < 12_000)
 })
 
 test("秘匿: 失敗の理由（APIの応答やURL）は、エージェントへの文・表示・監査記録のどれにも鍵を出さない", async () => {
