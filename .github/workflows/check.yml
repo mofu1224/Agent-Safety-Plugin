@@ -31,7 +31,7 @@ jobs:
       - run: npm run smoke:hooks -- --offline
       # 実物のOpenCodeで動かす。審査は代役で、鍵は使わない。
       # 開発用の依存（@opencode/plugin）と同じ版。実行ファイルは postinstall で置かれる。
-      - run: npm install --global @opencode/cli@2.6.3
+      - run: npm install --global @opencode/cli@2.6.4
       - name: smoke
         shell: bash
         run: |

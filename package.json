@@ -36,8 +36,8 @@
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.6.3",
-    "@opencode/theme": "2.6.3",
+    "@opencode/plugin": "2.6.4",
+    "@opencode/theme": "2.6.4",
     "@opentui/core": "0.9.19",
     "@opentui/solid": "0.9.19",
     "@types/node": "26.6.12",
@@ -48,6 +48,8 @@
   },
   "overrides": {
     "cross-spawn": "^7.1.0",
+    "glob": "^15.0.8",
+    "minimatch": "^11.0.19",
     "tar": "^8.0.0"
   }
 }
