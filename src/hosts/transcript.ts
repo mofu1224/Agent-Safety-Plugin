@@ -7,6 +7,7 @@ import { open, readdir, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { SessionMessage, SessionReader } from "../context.ts"
 import type { Host } from "./input.ts"
+import { stripNotices } from "../injected.ts"
 import { isRecord } from "../json.ts"
 
 /** 末尾から読む量。直近の発言（最大10件）を拾うのに足りる量。 */
@@ -81,12 +82,6 @@ function parse(lines: readonly string[]): unknown[] {
 
 /** ユーザーが書いていない、CLIの出力やコマンドの結果。 */
 const CLAUDE_OUTPUT = /<(local-command-stdout|local-command-stderr|bash-stdout|bash-stderr|local-command-caveat)\b/
-/**
- * CLIやホストが、ユーザーの発言の形で差し込む知らせ（バックグラウンドの作業の結果、別のエージェントからの伝言など）。
- * isMeta が付かないので、中身で除く。
- */
-const CLAUDE_INJECTED =
-  /<(task-notification|background-result|teammate-message|conversation-checkpoint|system-update|system-reminder)\b[^>]{0,200}>[\s\S]*?(<\/\1\s*>|$)/gi
 
 /** CLIが自分で差し込んだ行か（promptSource: system、origin がユーザー以外）。 */
 const claudeInjected = (entry: Record<string, unknown>) =>
@@ -138,7 +133,7 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
 function claudeUserText(content: unknown): string | undefined {
   // ツールの結果は、ユーザーの発言ではない。
   if (Array.isArray(content) && content.some((part) => isRecord(part) && part.type === "tool_result")) return undefined
-  const text =
+  let text =
     typeof content === "string"
       ? content
       : Array.isArray(content)
@@ -146,10 +141,11 @@ function claudeUserText(content: unknown): string | undefined {
             .flatMap((part: unknown) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []))
             .join("\n")
         : ""
-  if (text.trim() === "" || CLAUDE_OUTPUT.test(text) || /^\[Request interrupted by user/.test(text.trim())) return undefined
-  // スラッシュコマンドは、名前と引数だけを残す。差し込まれた知らせは除く（それだけなら発言なし）。
+  // CLIやホストが差し込む知らせ（バックグラウンドの作業の結果など）は、isMeta が付かないので中身で除く。
+  text = stripNotices(text)
+  if (text === "" || CLAUDE_OUTPUT.test(text) || /^\[Request interrupted by user/.test(text.trim())) return undefined
+  // スラッシュコマンドは、名前と引数だけを残す。
   const own = text
-    .replace(CLAUDE_INJECTED, "")
     .replace(/<command-message>[\s\S]*?<\/command-message>/g, "")
     .replace(/<\/?(command-name|command-args|bash-input)>/g, " ")
     .trim()

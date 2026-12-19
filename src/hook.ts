@@ -50,7 +50,7 @@ const INTERACTIVE: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMo
 
 /**
  * 許可の画面の前（PermissionRequest）で、審査の対象外の操作も審査して、人に尋ねずに決めるか。
- * 計画を立てている間（plan）は、各CLIの通常の確認に任せる。
+ * 計画を立てている間（plan）は、対象外の操作を各CLIの通常の確認に任せる。
  */
 const answersPrompt = (input: HookInput) =>
   input.hook_event_name === "PermissionRequest" && !INTERACTIVE.has(input.tool_name) && input.permission_mode !== "plan"
@@ -119,7 +119,9 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     base = { ...base, mode: config.mode }
     const commands = [operation.content, ...operation.segments]
     async function keepPrompt() {
-      if (!config.resolveAsk || input.permission_mode === "plan") return true
+      if (!config.resolveAsk) return true
+      // 計画中（plan）でも、シェルなどは審査で決める。編集と対象外の操作は、計画中の制限を越えないようCLIに任せる。
+      if (input.permission_mode === "plan" && (!targeted || operation.action === "edit")) return true
       if (host === "claude") {
         const rules = await loadClaudeAskRules(input.cwd, env, options.platform)
         return !rules || rules.some(rule => matchesClaudeRule(rule, {

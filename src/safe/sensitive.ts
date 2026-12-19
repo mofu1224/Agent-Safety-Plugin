@@ -38,7 +38,7 @@ export function isSensitive(text: string): boolean {
 
 /** 書き換えると、無審査のコマンドや審査そのものに影響するファイル。 */
 const PROTECTED =
-  /(^|[\\/])\.git([\\/](config|hooks|info|modules|worktrees|HEAD|objects[\\/]info)|$)|\.gitconfig$|[\\/]git[\\/]config$|[\\/]\.ssh[\\/]|opencode\.jsonc?$|[\\/]\.opencode[\\/]|[\\/]\.config[\\/]opencode[\\/]|(agent|opencode)-safety-plugin[\\/](.+[\\/])?(src|package\.json|config\.json$)|[\\/]\.claude[\\/](settings(\.local)?\.json$|hooks[\\/]|plugins[\\/]|projects[\\/])|[\\/]\.codex[\\/](config\.toml$|hooks\.json$|requirements\.toml$|hooks[\\/]|plugins[\\/]|(archived_)?sessions[\\/])|[\\/](\.bashrc|\.bash_profile|\.profile|\.zshrc|\.zprofile|\.zshenv)$|profile\.ps1$|[\\/]powershell[\\/]modules[\\/]|[\\/]startup[\\/]|\.ripgreprc$/i
+  /(^|[\\/])\.git([\\/](config|hooks|info|modules|worktrees|HEAD|objects[\\/]info)|$)|\.gitconfig$|[\\/]git[\\/]config$|[\\/]\.ssh[\\/]|opencode\.jsonc?$|[\\/]\.opencode[\\/]|[\\/]\.config[\\/]opencode[\\/]|(agent|opencode)-safety-plugin[\\/](.+[\\/])?(src|package\.json|config\.json$)|[\\/]\.claude[\\/](settings(\.local)?\.json$|hooks[\\/]|plugins[\\/]|projects[\\/])|[\\/]\.codex[\\/](config\.toml$|hooks\.json$|requirements\.toml$|hooks[\\/]|plugins[\\/]|(archived_)?sessions[\\/])|[\\/](\.bashrc|\.bash_profile|\.bash_login|\.bash_aliases|\.profile|\.zshrc|\.zprofile|\.zshenv|\.zlogin|config\.fish)$|profile\.ps1$|[\\/]powershell[\\/]modules[\\/]|[\\/]programs[\\/]startup[\\/]|[\\/]Launch(Agents|Daemons)[\\/]|[\\/]\.config[\\/](autostart|systemd)[\\/]|\.ripgreprc$/i
 
 export function isProtectedPath(path: string): boolean {
   return PROTECTED.test(path.startsWith("/") || /^[A-Za-z]:/.test(path) ? path : `/${path}`)

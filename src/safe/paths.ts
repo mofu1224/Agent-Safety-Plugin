@@ -5,6 +5,7 @@
  * 8.3 形式の短い名前、作業場所の中のリンクやジャンクションの先）。
  */
 import { realpathSync } from "node:fs"
+import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { isProtectedPath, isSensitive } from "./sensitive.ts"
 
@@ -63,12 +64,13 @@ export const isProtectedEdit = (path: string, base = "") =>
  * MCPやエディターの自動実行、Gitのフック管理、CIの設定など、書き換えるとコードの実行や指示の変更につながるもの。
  */
 const AUTOMATION =
-  /(^|[\\/])(\.mcp\.json$|\.vscode[\\/]|\.idea[\\/]|\.husky[\\/]|\.claude[\\/]|\.codex[\\/]|\.agents?[\\/]|\.cursor[\\/]|\.github[\\/]workflows[\\/]|\.gitlab-ci\.ya?ml$|\.devcontainer[\\/]|(CLAUDE|AGENTS)(\.[\w-]+)?\.md$|\.envrc$|\.gitattributes$|\.gitmodules$)/i
+  /(^|[\\/])(\.mcp\.json$|\.vscode[\\/]|\.idea[\\/]|\.husky[\\/]|\.claude[\\/]|\.codex[\\/]|\.agents?[\\/]|\.cursor[\\/]|\.gemini[\\/]|\.windsurf|\.github[\\/](workflows|actions)[\\/]|\.gitlab-ci\.ya?ml$|\.circleci[\\/]|\.devcontainer[\\/]|(CLAUDE|AGENTS|GEMINI|copilot-instructions)(\.[\w-]+)?\.md$|\.envrc$|\.?mise\.toml$|\.pre-commit-config\.ya?ml$|\.?lefthook(-local)?\.ya?ml$|\.cargo[\\/]config(\.toml)?$|\.yarnrc(\.yml)?$|\.pnpmfile\.c?js$|\.gitattributes$|\.gitmodules$)/i
 
 /** 作業場所の中の、保護も秘密情報も自動実行もないファイルだけを変える編集か。リンクの先も含めて確かめる。 */
 export function insideWorkspace(resources: readonly string[], cwd: string): boolean {
   if (cwd === "" || resources.length === 0) return false
   const root = realPath(normalizePath(cwd))
+  if (isBroad(root)) return false
   const contains = (path: string) => {
     const inner = windows ? relativeWin(root, path) : relativePosix(root, path)
     return inner !== undefined && inner !== ""
@@ -78,6 +80,21 @@ export function insideWorkspace(resources: readonly string[], cwd: string): bool
     const real = forms.at(-1) ?? path
     return contains(real) && !forms.some((form) => isProtectedPath(form) || isSensitive(form) || AUTOMATION.test(form))
   })
+}
+
+/** OSや道具の置き場所。 */
+const SYSTEM_FOLDER = windows
+  ? /^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)/i
+  : /^(\/private)?\/(etc|usr|bin|sbin|lib\w*|boot|System|Library)(\/|$)/
+
+/**
+ * 作業場所とみなすには広すぎるか（ドライブの直下、ホームとその上、OSの置き場所）。中に自動起動の設定や
+ * 道具があり、Gitでも戻せないので、ここを開いているときの編集はモデルの審査に回す。
+ */
+function isBroad(root: string): boolean {
+  if (dirname(root) === root || SYSTEM_FOLDER.test(root)) return true
+  const home = realPath(normalizePath(homedir()))
+  return (windows ? relativeWin(root, home) : relativePosix(root, home)) !== undefined
 }
 
 /** root の中なら、root からの相対パス（root そのものは ""）。外なら undefined。 */

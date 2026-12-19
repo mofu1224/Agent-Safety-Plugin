@@ -67,6 +67,8 @@ async function readText(path: string): Promise<string | undefined | typeof UNREA
 async function readJsonc(path: string): Promise<unknown> {
   const text = await readText(path)
   if (text === undefined || text === UNREADABLE) return text
+  // 空（コメントだけも含む）のファイルは、規則が無いのと同じ。
+  if (text.replace(/^\uFEFF/, "").replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "").trim() === "") return undefined
   try {
     return parseJsonc(text)
   } catch {
@@ -98,6 +100,12 @@ export interface OpenCodeRule {
   readonly action: string
   readonly resource: string
   readonly effect: string
+}
+
+/** 管理者が配る設定の場所。 */
+const OPENCODE_MANAGED: Readonly<Partial<Record<NodeJS.Platform, string>>> = {
+  win32: "C:\\ProgramData\\opencode",
+  darwin: "/Library/Application Support/opencode",
 }
 
 /** 以前の形の操作名。 */
@@ -140,6 +148,8 @@ function rulesOf(scope: Record<string, unknown>): OpenCodeRule[] {
         ? [{ action: rule.action, resource: rule.resource, effect: rule.effect }]
         : [],
     )
+  // すべての操作に付ける、省いた書き方（"permission": "ask"）。
+  if (typeof scope.permission === "string") return [{ action: "*", resource: "*", effect: scope.permission }]
   if (!isRecord(scope.permission)) return []
   return Object.entries(scope.permission).flatMap(([name, value]) => {
     const action = V1_ACTIONS[name] ?? name
@@ -154,13 +164,15 @@ function rulesOf(scope: Record<string, unknown>): OpenCodeRule[] {
  * Markdown で定義したエージェントの規則は読まない。
  */
 export async function loadOpenCodeRules(directory: string, agent: string | undefined, env: Env = process.env): Promise<OpenCodeRule[] | undefined> {
-  const configHome = env.XDG_CONFIG_HOME || join(home(env), ".config")
+  // 順番は、隔離したOpenCode 2.6.4で確かめたもの。OPENCODE_CONFIG_DIR は、全体の設定の場所を置き換える。
+  const global = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home(env), ".config"), "opencode")
   const dirs = ancestors(directory)
   const files = [
-    ...["config.json", "opencode.json", "opencode.jsonc"].map((name) => join(configHome, "opencode", name)),
+    ...["opencode.json", "opencode.jsonc"].map((name) => join(global, name)),
     ...(env.OPENCODE_CONFIG ? [env.OPENCODE_CONFIG] : []),
     ...dirs.flatMap((dir) => ["opencode.json", "opencode.jsonc"].map((name) => join(dir, name))),
     ...dirs.flatMap((dir) => ["opencode.json", "opencode.jsonc"].map((name) => join(dir, ".opencode", name))),
+    ...["opencode.json", "opencode.jsonc"].map((name) => join(OPENCODE_MANAGED[process.platform] ?? "/etc/opencode", name)),
   ]
   const configs: unknown[] = []
   for (const file of [...new Set(files)]) {
@@ -228,6 +240,17 @@ const MANAGED: Readonly<Partial<Record<NodeJS.Platform, readonly string[]>>> = {
   linux: ["/etc/claude-code/managed-settings.json"],
 }
 
+/** 管理者の設定と、分けて置いた設定（managed-settings.d の *.json）。 */
+async function managedFiles(platform: NodeJS.Platform): Promise<string[]> {
+  const files: string[] = []
+  for (const path of MANAGED[platform] ?? []) {
+    const folder = path.replace(/\.json$/, ".d")
+    const names = await readdir(folder).catch(() => [])
+    files.push(path, ...names.filter((name) => name.endsWith(".json")).sort().map((name) => join(folder, name)))
+  }
+  return files
+}
+
 export interface ClaudeRule {
   readonly rule: string
   /** `/path` の基準（設定のある場所）。 */
@@ -238,7 +261,7 @@ export interface ClaudeRule {
 export async function loadClaudeAskRules(cwd: string, env: Env = process.env, platform: NodeJS.Platform = process.platform): Promise<ClaudeRule[] | undefined> {
   const user = env.CLAUDE_CONFIG_DIR || join(home(env), ".claude")
   const files: { path: string; root: string }[] = [
-    ...(MANAGED[platform] ?? []).map((path) => ({ path, root: cwd })),
+    ...(await managedFiles(platform)).map((path) => ({ path, root: cwd })),
     { path: join(user, "settings.json"), root: home(env) },
     ...ancestors(cwd).flatMap((dir) =>
       ["settings.json", "settings.local.json"].map((name) => ({ path: join(dir, ".claude", name), root: dir })),

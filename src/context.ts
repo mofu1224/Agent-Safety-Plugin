@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer"
+import { stripPasted } from "./injected.ts"
 import { redact } from "./redact.ts"
 import type { Evidence, Operation, Reply } from "./types.ts"
 import { isRecord } from "./json.ts"
@@ -80,7 +81,7 @@ function readTurns(messages: readonly SessionMessage[]): (string | Reply)[] {
   let said = ""
   for (const message of messages) {
     if (message.type === "user" && typeof message.text === "string") {
-      const text = stripInjected(message.text)
+      const text = stripPasted(message.text)
       if (text === "") continue
       // 挿入文だけの発言は、返事ではない。
       if (/^(<OMITTED>\s*)+$/.test(text)) {
@@ -114,7 +115,7 @@ function readAnswers(state: unknown): Reply[] {
     const answer: unknown = answers[index]
     if (!isRecord(question) || typeof question.question !== "string" || !Array.isArray(answer)) return []
     const chosen = answer.filter((item) => typeof item === "string")
-    const reply = stripInjected(chosen.join(", "))
+    const reply = stripPasted(chosen.join(", "))
     if (reply === "") return []
     const options: readonly unknown[] = Array.isArray(question.options) ? question.options : []
     const details = options.flatMap((option) =>
@@ -142,16 +143,6 @@ const tailRedacted = (text: string, max: number) => tail(redact(text.slice(-(max
 /** 承認や取り消しは末尾に書かれることも多いため、長い発言は前後を残す。 */
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max / 2)}…<TRUNCATED>…${text.slice(-max / 2)}` : text
-
-/**
- * ユーザーが書いていない挿入文と貼り付けを除く。貼り付けの中の指示を承認とみなさないため。
- * 閉じない開始札が並ぶ長い発言で時間がかからないよう、札の中の長さには上限を付ける。
- */
-function stripInjected(text: string): string {
-  return text
-    .replace(/<(system-reminder|system-update|pasted_content)\b[^>]{0,200}>[\s\S]*?(<\/\1[^>]{0,200}>|$)/gi, "<OMITTED>")
-    .trim()
-}
 
 /** 審査に渡す証拠。長い操作は重なりを持たせて分け、全体を審査する。会話は、渡されたときだけ含める。 */
 export function buildEvidence(operation: Operation, userMessages?: readonly (string | Reply)[]): Evidence[] {

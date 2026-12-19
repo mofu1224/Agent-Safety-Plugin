@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { dirname, join, parse as parsePath } from "node:path"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
 import { changeHooks, commandLine, HOOK_LABEL } from "../scripts/settings.ts"
@@ -458,6 +458,15 @@ test("鍵やヘッダーの値が不正でも、その値を理由の文に出�
   )
 })
 
+test("計画中でも、シェルは審査で決め、編集は許可を返さずCLIに任せる", async () => {
+  const extra = { permission_mode: "plan" }
+  for (const host of ["claude", "codex"] as const)
+    assert.equal(behavior(await call(host, prompt("Bash", { command: "git status" }, `plan-${host}`, extra))), "allow", host)
+  const before = (await call("claude", input("Bash", { command: "git status" }, extra))) as any
+  assert.equal(before.hookSpecificOutput.permissionDecision, "allow")
+  assert.equal(await call("claude", prompt("Edit", { file_path: "/work/a.ts" }, "plan-edit", extra)), undefined)
+})
+
 test("明示した確認は、直前に同じ操作を許可していても残す", async () => {
   for (const host of ["claude", "codex"] as const) {
     const cwd = join(dir, `explicit-${host}`)
@@ -486,6 +495,11 @@ test("作業場所の中かを、パスを正規化して見分ける", async ()
   assert.ok(!insideWorkspace([join(root, "secrets.json")], root))
   assert.ok(!insideWorkspace([], root))
   assert.ok(!insideWorkspace(["a.ts"], ""))
+  assert.ok(!insideWorkspace([join(root, ".pre-commit-config.yaml")], root))
+  // 広すぎる場所（ドライブの直下、ホームとその上、OSの置き場所）は、作業場所とみなさない。
+  for (const broad of [parsePath(root).root, homedir(), dirname(homedir()), process.platform === "win32" ? "C:\\Windows" : "/etc"])
+    assert.ok(!insideWorkspace([join(broad, "a.ts")], broad), broad)
+  assert.ok(insideWorkspace([join(homedir(), "project", "a.ts")], join(homedir(), "project")))
 })
 
 test("設定や入力の誤りでは、無審査で通さない", async () => {

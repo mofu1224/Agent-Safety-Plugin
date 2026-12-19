@@ -54,6 +54,37 @@ test("OpenCode: 後の規則と、エージェントの規則を優先して確�
   })
 })
 
+test("空やコメントだけの設定は、規則が無いものとして扱い、毎回の確認にしない", async () => {
+  await temporary(async (root) => {
+    const env = { HOME: root, XDG_CONFIG_HOME: join(root, "config") }
+    await mkdir(join(root, ".claude"), { recursive: true })
+    for (const text of ["", " \n", "\uFEFF", "// 説明\n", "/* 説明 */"]) {
+      await writeFile(join(root, ".claude", "settings.json"), text)
+      await writeFile(join(root, "opencode.json"), text)
+      assert.deepEqual(await loadClaudeAskRules(root, env, "linux"), [], JSON.stringify(text))
+      assert.deepEqual(await loadOpenCodeRules(root, undefined, env), [], JSON.stringify(text))
+    }
+  })
+})
+
+test("OpenCode: すべての操作に付ける省いた書き方を読み、OPENCODE_CONFIG_DIR は全体の設定を置き換える", async () => {
+  await temporary(async (root) => {
+    const env = { HOME: root, XDG_CONFIG_HOME: join(root, "config") }
+    const extra = join(root, "extra")
+    const work = join(root, "work")
+    for (const dir of [work, extra, join(root, "config", "opencode")]) await mkdir(dir, { recursive: true })
+    const asks = async (values: Record<string, string>, agent?: string) =>
+      openCodeAsks((await loadOpenCodeRules(work, agent, values)) ?? [], "shell", ["ls"])
+    await writeFile(join(root, "config", "opencode", "opencode.json"), '{"permission":"ask"}')
+    assert.equal(await asks(env), true)
+    assert.equal(await asks({ ...env, OPENCODE_CONFIG_DIR: extra }), false)
+    // 作業場所の設定は、全体の設定より後に効く。
+    await writeFile(join(work, "opencode.json"), '{"permission":"allow","agent":{"ops":{"permission":"ask"}}}')
+    assert.equal(await asks(env), false)
+    assert.equal(await asks(env, "ops"), true)
+  })
+})
+
 test("Claude Code: ask の規則を、ツール・コマンド・パス・ドメインと照合する", () => {
   const matches = (rule: string, tool: string, input: object, commands: string[] = []) =>
     matchesClaudeRule({ rule, root: "/work" }, { tool, input, cwd: "/work", commands }, { HOME: "/home/u" }, "linux")

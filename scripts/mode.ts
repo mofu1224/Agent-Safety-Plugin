@@ -18,7 +18,8 @@ const mode = positionals[0]
 
 async function findConfig(): Promise<string> {
   if (values.config !== undefined) return values.config
-  const directory = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
+  const directory =
+    process.env.OPENCODE_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
   const found: string[] = []
   const broken: string[] = []
   for (const name of ["opencode.json", "opencode.jsonc"]) {
