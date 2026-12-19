@@ -8,7 +8,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { configPath } from "../src/hosts/settings.ts"
-import { changeHooks, hookEntries } from "./settings.ts"
+import { changeHooks, hookEntries, isVersionedNode, stableNode } from "./settings.ts"
 import { changeClaudeStatus, changeCodexStatus, claudeCommand } from "./status-line.ts"
 
 const { positionals, values } = parseArgs({
@@ -23,6 +23,7 @@ const { positionals, values } = parseArgs({
   },
 })
 const host = positionals[0]
+const node = stableNode(process.execPath)
 
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex")
 
@@ -86,7 +87,7 @@ async function main() {
 
   // 片方だけ書いて止まらないよう、両方の変更を組み立ててから書く。
   const hooks = await read(hooksFile())
-  const hooksText = changeHooks(hooks.text, remove ? [] : hookEntries(host, process.execPath, script, config))
+  const hooksText = changeHooks(hooks.text, remove ? [] : hookEntries(host, node, script, config))
   const statusPath = values["no-status"] ? undefined : statusFile()
   const statusSource = statusPath === undefined ? undefined : await read(statusPath)
   // 同じファイルなら、フックを足した後の内容に表示を足す（別々に書くと、後の書き込みがフックを消す）。
@@ -98,13 +99,13 @@ async function main() {
     change =
       status &&
       (host === "claude"
-        ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(process.execPath, display))
+        ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(node, display))
         : changeCodexStatus(
             status.text,
             remove
               ? undefined
               : {
-                  node: process.execPath,
+                  node,
                   script: display,
                   stateHome: process.env.XDG_STATE_HOME ? resolve(process.env.XDG_STATE_HOME) : undefined,
                 },
@@ -125,6 +126,8 @@ async function main() {
   if (!remove && !values["no-status"] && statusPath === undefined)
     console.log("--file だけを指定したので、審査の表示は登録していません。登録先は --status-file で指定します")
   if (remove) return
+  if (isVersionedNode(node))
+    console.warn(`登録した node は、更新すると消える場所にあります: ${node}。node を更新したら、登録し直してください`)
   console.log(`審査の設定: ${config ?? configPath()}`)
   if (host === "codex") console.log("Codexでは /hooks を開き、登録したフックを信頼してください。信頼するまで動きません。")
 }
