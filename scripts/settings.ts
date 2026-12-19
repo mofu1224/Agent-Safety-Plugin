@@ -1,6 +1,6 @@
 /** 設定ファイル（JSON・JSONC）の、必要な所だけを書き換える。コメントと書式は残す。 */
 import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { applyEdits, modify, parse, type JSONPath, type ParseError } from "jsonc-parser"
 import { matchesAction } from "../src/config.ts"
 import { isRecord } from "../src/json.ts"
@@ -180,6 +180,27 @@ export const CODEX_MATCHER = "^(Bash|apply_patch)$|^mcp__"
 // 文字（日本語を含む）・数字と、どのシェルでも特別な意味を持たない記号だけ。空白、引用符（‘’ も含む）、
 // PowerShellが引数の頭とみなすダッシュ（– — も含む）、$ % ! ^ & ( ) などは含めない。
 const PORTABLE = /^(?:[A-Za-z]:)?[\p{L}\p{N}_./-][\p{L}\p{N}\p{M}_./~+-]*$/u
+
+const sameFile = (a: string, b: string): boolean => {
+  try {
+    return realpathSync(a) === realpathSync(b)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 登録に書く node の場所。Homebrewの実体は版ごとのフォルダ（Cellar/node/26.1.0）にあり、更新すると消える。
+ * 消えるとClaude Codeの操作はすべて止まり、Codexは審査せずに実行するので、更新しても変わらないリンクを使う。
+ */
+export function stableNode(path: string, same: (a: string, b: string) => boolean = sameFile): string {
+  const [, prefix, formula] = /^(.+)\/Cellar\/(node(?:@\d+)?)\/[^/]+\/bin\/node$/.exec(path) ?? []
+  if (prefix === undefined) return path
+  return [`${prefix}/opt/${formula}/bin/node`, `${prefix}/bin/node`].find((link) => same(link, path)) ?? path
+}
+
+/** node の更新で消える場所か（nvm・fnm・mise などの、版の番号が付いたフォルダ）。 */
+export const isVersionedNode = (path: string) => /[\\/]v?\d+\.\d+\.\d+[^\\/]*[\\/]/.test(path)
 
 /** 長い名前を 8.3 形式の短い名前にする（無効なボリュームや、無いファイルでは undefined）。 */
 export type ShortName = (path: string) => string | undefined

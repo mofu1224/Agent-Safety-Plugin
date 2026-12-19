@@ -15,7 +15,9 @@ import {
   hasPlugin,
   HOOK_LABEL,
   hookEntries,
+  isVersionedNode,
   shadowedFallback,
+  stableNode,
   unmanagedAsks,
 } from "../scripts/settings.ts"
 
@@ -210,6 +212,23 @@ test("設定の切替: ワイルドカードの allow が備えの ask を打ち
   const before = json({ plugins: [plugin], permissions: [all, { action: "windows-mcp_*", resource: "*", effect: "allow" }] })
   const text = changeSettings(before, { mode: "enforce", actions: mcp })
   assert.deepEqual(shadowedFallback(text, mcp), ["windows-mcp_PowerShell"])
+})
+
+test("フックの登録: Homebrewの node は、更新しても消えないリンクで登録する", () => {
+  const links = (...found: string[]) => (link: string) => found.includes(link)
+  const cellar = "/opt/homebrew/Cellar/node/26.13.1_4/bin/node"
+  assert.equal(stableNode(cellar, links("/opt/homebrew/opt/node/bin/node", "/opt/homebrew/bin/node")), "/opt/homebrew/opt/node/bin/node")
+  assert.equal(stableNode(cellar, links("/opt/homebrew/bin/node")), "/opt/homebrew/bin/node")
+  const keg = "/usr/local/Cellar/node@24/24.1.0/bin/node"
+  assert.equal(stableNode(keg, links("/usr/local/opt/node@24/bin/node")), "/usr/local/opt/node@24/bin/node")
+  // 同じ node を指すリンクが無ければ、そのまま使って知らせる。
+  assert.equal(stableNode(cellar, links()), cellar)
+  assert.ok(isVersionedNode(cellar))
+  assert.ok(isVersionedNode("/home/u/.nvm/versions/node/v24.1.0/bin/node"))
+  for (const path of ["/opt/homebrew/opt/node/bin/node", "/usr/bin/node", "C:\\Program Files\\nodejs\\node.exe"]) {
+    assert.equal(stableNode(path, links()), path)
+    assert.ok(!isVersionedNode(path), path)
+  }
 })
 
 test("Claude Codeの許可の画面の前の matcher は、人とのやりとりの道具だけを除く", () => {
