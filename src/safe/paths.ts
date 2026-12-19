@@ -11,6 +11,13 @@ import { isProtectedPath, isSensitive } from "./sensitive.ts"
 
 const windows = process.platform === "win32"
 
+/** 末尾に続く文字を除く（正規表現の $ は、同じ文字が並ぶ長い入力で遅くなる）。 */
+function trimEnd(text: string, chars: string): string {
+  let end = text.length
+  while (end > 0 && chars.includes(text[end - 1] as string)) end--
+  return text.slice(0, end)
+}
+
 /** 書き方の揺れをならした絶対パス。ファイルシステムは見ない。 */
 export function normalizePath(path: string, base = ""): string {
   let value = path
@@ -24,7 +31,7 @@ export function normalizePath(path: string, base = ""): string {
     // Windowsは、名前の末尾の . と空白を無視する（. と .. は除く）。
     value = value
       .split(/[\\/]/)
-      .map((part) => (part === "." || part === ".." ? part : part.replace(/[. ]+$/, "")))
+      .map((part) => (part === "." || part === ".." ? part : trimEnd(part, ". ")))
       .join("\\")
   }
   return base === "" ? resolve(value) : resolve(base, value)
@@ -78,7 +85,9 @@ export function insideWorkspace(resources: readonly string[], cwd: string): bool
   return resources.every((path) => {
     const forms = pathForms(path, cwd)
     const real = forms.at(-1) ?? path
-    return contains(real) && !forms.some((form) => isProtectedPath(form) || isSensitive(form) || AUTOMATION.test(form))
+    if (!contains(real) || isSensitive(real)) return false
+    // 8.3 形式の短い名前は、実際の場所（長い名前）で確かめたので、元の書き方に ~1 があるだけでは疑わない。
+    return !forms.some((form) => isProtectedPath(form) || isSensitive(form.replace(/~\d/g, "")) || AUTOMATION.test(form))
   })
 }
 
@@ -99,14 +108,14 @@ function isBroad(root: string): boolean {
 
 /** root の中なら、root からの相対パス（root そのものは ""）。外なら undefined。 */
 function relativeWin(root: string, path: string): string | undefined {
-  const a = root.replace(/[\\/]+$/, "").toLowerCase()
+  const a = trimEnd(root, "\\/").toLowerCase()
   const b = path.toLowerCase()
   if (b === a) return ""
   return b.startsWith(`${a}\\`) ? path.slice(a.length + 1) : undefined
 }
 
 function relativePosix(root: string, path: string): string | undefined {
-  const a = root.replace(/\/+$/, "")
+  const a = trimEnd(root, "/")
   if (path === a) return ""
   return path.startsWith(`${a}/`) ? path.slice(a.length + 1) : undefined
 }

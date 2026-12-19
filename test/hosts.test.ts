@@ -496,6 +496,11 @@ test("作業場所の中かを、パスを正規化して見分ける", async ()
   assert.ok(!insideWorkspace([], root))
   assert.ok(!insideWorkspace(["a.ts"], ""))
   assert.ok(!insideWorkspace([join(root, ".pre-commit-config.yaml")], root))
+  // 末尾の繰り返しで時間をかけない。無いファイルの短い名前は、実際の名前が分からないので許可しない。
+  const start = performance.now()
+  insideWorkspace([`a${" ".repeat(100_000)}b`, `a${"/".repeat(100_000)}b`], root)
+  assert.ok(performance.now() - start < 2000)
+  assert.ok(!insideWorkspace([join(root, "CREDEN~1")], root))
   // 広すぎる場所（ドライブの直下、ホームとその上、OSの置き場所）は、作業場所とみなさない。
   for (const broad of [parsePath(root).root, homedir(), dirname(homedir()), process.platform === "win32" ? "C:\\Windows" : "/etc"])
     assert.ok(!insideWorkspace([join(broad, "a.ts")], broad), broad)
