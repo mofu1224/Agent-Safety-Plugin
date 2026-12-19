@@ -79,7 +79,7 @@ export const tsc: Check = either(
 const ESLINT_FORMATS =
   /^(stylish|json|json-with-metadata|html|compact|unix|tap|junit|checkstyle|visualstudio|jslint-xml)$/
 const eslintArgs = except(
-  /^(--config|--rulesdir|--resolve-plugins|--plugin|--parser|--output|--format|--cache-l|--ext-config|--stdin|--inspect-config|--flag|-(?!-|[hv]$))/,
+  /^(--config|--rulesdir|--resolve-plugins|--plugin|--parser|--output|--format|--cache-l|--ext-config|--stdin|--inspect-config|--flag|--init|--mcp|-(?!-|[hv]$))/,
 )
 export const eslint: Check = (args) =>
   eslintArgs(
@@ -94,7 +94,8 @@ export const eslint: Check = (args) =>
 export const ruff = either(
   version,
   sub({
-    check: except(/^(--config|-o$|--output-file|--cache-dir|--watch|--unsafe|--add-noqa)/),
+    // -o は値を続けた形（-o/tmp/x・-o=x）や束ねた形でも書き出す。
+    check: except(/^(--config|-[a-zA-Z]*o|--output-file|--cache-dir|--watch|--unsafe|--add-noqa)/),
     format: except(/^--(config|cache-dir|stdin)/),
     version: none,
     rule: any,
@@ -105,7 +106,7 @@ export const prettier: Check = either(
   version,
   (args) =>
     args.some(({ value }) => /^(--check|-c|--list-different|-l|--write|-w)$/.test(value)) &&
-    except(/^(--config|--plugin|--ignore-path)/)(args),
+    except(/^(--config|--plugin|--ignore-path|--cache-l)/)(args),
 )
 export const npx: Check = ([first, ...rest]) => {
   if (first && /^(--yes|-y)$/.test(first.value)) {
@@ -217,10 +218,13 @@ export const go = either(
   version,
   sub({
     version: none,
-    list: except(/^-(exec|toolexec|overlay|mod)/),
-    test: except(/^-{1,2}(exec|toolexec|o$|overlay|modfile|c$|.*profile|trace|outputdir)/),
-    build: (args) => except(/^-{1,2}(exec|toolexec|o$|o=|overlay|modfile)/)(args),
-    vet: except(/^-{1,2}(vettool|toolexec|overlay)/),
+    // go のフラグは - と -- のどちらでもよい。-ldflags の -extld はリンカーとして実行される。
+    list: except(/^-{1,2}(exec|toolexec|overlay|mod|ldflags)/),
+    test: except(
+      /^-{1,2}(test\.)?(exec|toolexec|o$|o=|overlay|modfile|c$|c=|.*profile|trace|outputdir|ldflags|gccgoflags)/,
+    ),
+    build: (args) => except(/^-{1,2}(exec|toolexec|o$|o=|overlay|modfile|ldflags|gccgoflags)/)(args),
+    vet: except(/^-{1,2}(vettool|toolexec|overlay|ldflags)/),
     env: all(/^[A-Z]+$/),
     fmt: all(/^[\w./]+$/),
     doc: any,

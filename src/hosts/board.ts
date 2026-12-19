@@ -4,8 +4,9 @@
  * 表示と、同じ操作の審査のくり返しを省くためだけに使い、審査の判断には使わない。
  */
 import { createHash } from "node:crypto"
-import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { auditPath } from "../audit.ts"
 import type { Method } from "../config.ts"
 import { isRecord } from "../json.ts"
@@ -30,7 +31,7 @@ const KEEP_MS = 3 * 24 * 60 * 60 * 1000
 const READ_BYTES = 2 * 1024 * 1024
 /** 記録がこの大きさを超えたら、件数と直近の行だけにまとめ直す。 */
 const COMPACT_BYTES = 1024 * 1024
-/** Codexの PermissionRequest で、直前の PreToolUse の許可を使い回す期間。 */
+/** PermissionRequest で、直前の PreToolUse の許可を使い回す期間。 */
 const REUSE_MS = 120_000
 
 const folderOf = (env: Env) => join(dirname(auditPath(env)), "status")
@@ -67,17 +68,39 @@ export class StatusLog {
       await mkdir(folder, { recursive: true, mode: 0o700 })
       await prune(folder, Date.now())
     } else if (known.size > COMPACT_BYTES) await compact(this.path).catch(() => {})
+    await waitUnlocked(this.path)
     await appendFile(this.path, line, { mode: 0o600 })
   }
 }
 
-/** 古い会話の記録を消す。新しい会話の最初の1回だけ行う。 */
+/** まとめ直しを待つ時間の上限。ふだんは数十ミリ秒で終わる。 */
+const LOCK_WAIT_MS = 1000
+
+/** 他のプロセスがまとめ直している間は、足した行が入れ替えで消えないよう待つ。止まったプロセスの印は待たない。 */
+async function waitUnlocked(path: string): Promise<void> {
+  const deadline = Date.now() + LOCK_WAIT_MS
+  while (Date.now() < deadline) {
+    const info = await stat(`${path}.lock`).catch(() => undefined)
+    if (!info || Date.now() - info.mtimeMs > LOCK_STALE_MS) return
+    await delay(5)
+  }
+}
+
+/** 途中で止まったプロセスが残した、一時ファイルとまとめ直し中の印を消すまでの期間。 */
+const LEFTOVER_MS = 60 * 60 * 1000
+
+/** 古い会話の記録と、残った一時ファイルを消す。新しい会話の最初の1回だけ行う。 */
 async function prune(folder: string, now: number): Promise<void> {
   for (const name of await readdir(folder)) {
-    if (!/^(claude|codex)-[0-9a-f]{32}\.jsonl$/.test(name)) continue
+    const keep = /^(claude|codex)-[0-9a-f]{32}\.jsonl$/.test(name)
+      ? KEEP_MS
+      : /^((claude|codex)-[0-9a-f]{32}\.jsonl\.(\d+\.tmp|lock)|methods\.json\.\d+\.tmp)$/.test(name)
+        ? LEFTOVER_MS
+        : undefined
+    if (keep === undefined) continue
     const path = join(folder, name)
     const info = await stat(path).catch(() => undefined)
-    if (info && now - info.mtimeMs > KEEP_MS) await rm(path, { force: true }).catch(() => {})
+    if (info && now - info.mtimeMs > keep) await rm(path, { force: true }).catch(() => {})
   }
 }
 
@@ -109,20 +132,67 @@ const isTotals = (value: unknown): value is Totals =>
   isRecord(value.totals) &&
   ["allow", "ask", "deny"].every((key) => typeof (value.totals as Record<string, unknown>)[key] === "number")
 
+/** start から末尾までの、書き終わった行。読み終えた位置も返す。 */
+async function readComplete(file: FileHandle, start: number): Promise<{ text: string; end: number }> {
+  const { size } = await file.stat()
+  const buffer = Buffer.alloc(Math.max(0, size - start))
+  const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
+  // 書きかけの行は、次に読むときまで残す。
+  const complete = buffer.subarray(0, bytesRead === 0 ? 0 : buffer.lastIndexOf(0x0a, bytesRead - 1) + 1)
+  return { text: complete.toString("utf8"), end: start + complete.length }
+}
+
+/** まとめ直し中の印がこれより古ければ、止まったプロセスの残りとみなす。 */
+const LOCK_STALE_MS = 30_000
+
 /** 長い会話でも、表示の読み直しが重くならないよう、件数の行と直近の行だけにする。 */
 async function compact(path: string): Promise<void> {
-  const text = await readFile(path, "utf8")
-  const lines = text.split("\n").filter((line) => line !== "")
-  const keep = lines.slice(-200)
-  const board = build(lines.slice(0, -200).join("\n"))
-  const totals: Totals = { at: Date.now(), totals: board.counts }
+  // 並行してまとめ直すと、古く読んだ内容で互いの行を消すので、1つのプロセスだけが行う。
+  const lock = `${path}.lock`
+  const held = await open(lock, "wx", 0o600).catch(() => undefined)
+  if (!held) {
+    const info = await stat(lock).catch(() => undefined)
+    if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) await rm(lock, { force: true }).catch(() => {})
+    return
+  }
   const temporary = `${path}.${process.pid}.tmp`
-  await writeFile(temporary, `${JSON.stringify(totals)}\n${keep.join("\n")}\n`, { mode: 0o600 })
-  // 並行する書き込みが、入れ替えの間に足した行は失われることがある（表示だけの記録なので許す）。
-  await rename(temporary, path).catch(async (error: unknown) => {
-    await rm(temporary, { force: true })
-    throw error
-  })
+  let source: FileHandle | undefined
+  try {
+    await held.close()
+    // 入れ替えた後も、元の記録へ書かれた行を読めるよう、開いたままにする。
+    source = await open(path, "r")
+    const first = await readComplete(source, 0)
+    // 他のプロセスがまとめ直した後なら、何もしない。
+    if (first.end <= COMPACT_BYTES) return
+    const lines = first.text.split("\n").filter((line) => line !== "")
+    const keep = lines.slice(-200)
+    const board = build(lines.slice(0, -200).join("\n"))
+    const totals: Totals = { at: Date.now(), totals: board.counts }
+    await writeFile(temporary, `${JSON.stringify(totals)}\n${keep.join("\n")}\n`, { mode: 0o600 })
+    // まとめ直す間に足された行も、入れ替える前に写す。書き込みが続くあいだは入れ替えない。
+    let end = first.end
+    for (let round = 0; ; round++) {
+      const more = await readComplete(source, end)
+      if (more.end === end) break
+      if (round >= 20) return
+      await appendFile(temporary, more.text)
+      end = more.end
+    }
+    // Windows では、開いている記録を入れ替えられないので閉じる。読み書き中のプロセスがあれば
+    // 入れ替えに失敗するので行は失われず、次の書き込みでやり直す。
+    if (process.platform === "win32") {
+      await source.close()
+      source = undefined
+    }
+    await rename(temporary, path)
+    // 入れ替えの直前に元の記録へ足された行を、新しい記録へ足す。
+    const late = source && (await readComplete(source, end))
+    if (late && late.text !== "") await appendFile(path, late.text)
+  } finally {
+    await source?.close().catch(() => {})
+    await rm(temporary, { force: true }).catch(() => {})
+    await rm(lock, { force: true }).catch(() => {})
+  }
 }
 
 function build(text: string): Board {
@@ -185,7 +255,7 @@ export async function recentVerdict(path: string, digest: string, now: number): 
 /** まだ審査がないときの表示。フックが動いているとは限らないので、待機中とは書かない。 */
 const NONE: View = {
   tone: "info",
-  label: "・ 安全審査 まだ審査なし",
+  label: "安全審査 まだ審査なし",
   command: "",
   summary: `${STATE_LABELS.allow.name}0 ${STATE_LABELS.deny.name}0 ${STATE_LABELS.ask.name}0`,
 }

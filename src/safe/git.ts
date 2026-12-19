@@ -1,7 +1,7 @@
 import { all, either, exact, except, isOption, none, sub, texts, version, type Check } from "./checks.ts"
 
 const GIT_LONG = new Set(
-  "short branch porcelain oneline stat shortstat numstat name-only name-status cached staged graph all decorate format pretty date author since until follow abbrev-ref show-toplevel show-current verify is-inside-work-tree git-dir list contains merged no-merged verbose others exclude-standard modified deleted max-count no-color no-pager no-ext-diff no-textconv check word-diff ignore-all-space ignore-cr-at-eol ignore-space-at-eol diff-filter reverse first-parent merges no-merges abbrev-commit quiet heads tags remotes left-right count cherry-pick unified summary ignored untracked-files grep find-renames raw patch no-patch full-history topo-order date-order ignore-blank-lines minimal patience histogram function-context binary full-index skip not branches simplify-by-decoration boundary children parents symbolic-full-name is-bare-repository is-shallow-repository git-common-dir show-cdup points-to sort column omit-empty show-pulls walk-reflogs name long directory killed recurse-submodules ignore-submodules ahead-behind find-copies color color-words compact-summary cc exit-code src-prefix dst-prefix no-prefix inter-hunk-context all-match invert-grep regexp-ignore-case perl-regexp extended-regexp fixed-strings use-mailmap cherry cherry-mark cherry-pick left-only right-only abbrev root line-porcelain incremental show-email show-name show-number disk-usage exclude object-only full-tree full-name deduplicate no-index no-renames line-number files-with-matches ignore-case word-regexp heading break and or max-depth committer shortstat absolute-git-dir show-prefix error-unmatch stage eol dirstat".split(
+  "short branch porcelain oneline stat shortstat numstat name-only name-status cached staged graph all decorate format pretty date author since until follow abbrev-ref show-toplevel show-current verify is-inside-work-tree git-dir list contains merged no-merged verbose others exclude-standard modified deleted max-count no-color no-pager no-ext-diff no-textconv check word-diff ignore-all-space ignore-cr-at-eol ignore-space-at-eol diff-filter reverse first-parent merges no-merges abbrev-commit quiet heads tags remotes left-right count cherry-pick unified summary ignored untracked-files grep find-renames raw patch no-patch full-history topo-order date-order ignore-blank-lines minimal patience histogram function-context binary full-index skip not branches simplify-by-decoration boundary children parents symbolic-full-name is-bare-repository is-shallow-repository git-common-dir show-cdup points-to sort column omit-empty show-pulls walk-reflogs name long directory killed recurse-submodules ignore-submodules ahead-behind find-copies color color-words compact-summary cc exit-code src-prefix dst-prefix no-prefix inter-hunk-context all-match invert-grep regexp-ignore-case perl-regexp extended-regexp fixed-strings use-mailmap cherry cherry-mark cherry-pick left-only right-only abbrev root line-porcelain incremental show-email show-name show-number disk-usage exclude object-only full-tree full-name deduplicate no-renames line-number files-with-matches ignore-case word-regexp heading break and or max-depth committer shortstat absolute-git-dir show-prefix error-unmatch stage eol dirstat".split(
     " ",
   ),
 )
@@ -34,7 +34,21 @@ export const git: Check = (args) => {
       status: gitOptions,
       log: gitOptions,
       show: gitOptions,
-      diff: gitOptions,
+      // 作業場所の外を指すと、--no-index と同じくフォルダどうしを比べて中身を出す。
+      // --no-index は、ファイル名と行数だけを出す形（--stat など）のときだけ。
+      diff: (tail) =>
+        tail.every(({ value }) => isOption(value) || !/^[\\/~]|^[A-Za-z]:|(^|[\\/])\.\.([\\/]|$)/.test(value)) &&
+        (tail.some(({ value }) => value === "--no-index")
+          ? tail.some(({ value }) => /^--(stat|numstat|shortstat|name-only|name-status)(=|$)/.test(value)) &&
+            tail.every(
+              ({ value, glob }) =>
+                !glob &&
+                (!isOption(value) ||
+                  /^--(no-index|stat|numstat|shortstat|name-only|name-status|exit-code|quiet|no-color|no-renames)(=\d+(,\d+)*)?$/.test(
+                    value,
+                  )),
+            )
+          : gitOptions(tail)),
       "rev-parse": gitOptions,
       "rev-list": gitOptions,
       "ls-files": gitOptions,

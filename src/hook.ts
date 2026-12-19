@@ -12,11 +12,11 @@ import { performance } from "node:perf_hooks"
 import { Audit, auditPath } from "./audit.ts"
 import { DEFAULT_ACTIONS, matchesAction, parseConfig } from "./config.ts"
 import { redact } from "./redact.ts"
-import { describe, explain, failure, message, review, STAGE_LABELS, type ReviewDeps } from "./review.ts"
-import { isProtectedPath } from "./safe/sensitive.ts"
+import { describe, explain, failure, message, review, STAGE_LABELS, TOO_LONG, type ReviewDeps } from "./review.ts"
+import { insideWorkspace, isProtectedEdit } from "./safe/paths.ts"
 import { displayCommand, oneLine, type Status } from "./status.ts"
 import { textDecisions } from "./text.ts"
-import type { Effect } from "./types.ts"
+import type { Effect, Verdict } from "./types.ts"
 import { directApis, type DirectApis } from "./hosts/api.ts"
 import { methodsPath, readMethod, recentVerdict, saveMethod, StatusLog, statusPath, type Recorded } from "./hosts/board.ts"
 import { isRecord } from "./json.ts"
@@ -24,6 +24,7 @@ import { HOSTS, readHookInput, toTarget, type Host, type HookInput, type Target 
 import { isMain, readJsonStdin } from "./hosts/main.ts"
 import { configPath, loadSettings } from "./hosts/settings.ts"
 import { transcriptReader } from "./hosts/transcript.ts"
+import { loadClaudeAskRules, loadCodexPromptRules, matchesClaudeRule, matchesCodexRule } from "./user-rules.ts"
 
 export interface HookOptions {
   readonly configPath?: string | undefined
@@ -39,7 +40,22 @@ export type HookOutput = Record<string, unknown> | undefined
 const isTarget = (actions: readonly string[], target: Target) =>
   matchesAction(actions, target.operation.action) &&
   // 通常の編集は審査しない。変更するファイルを読み取れない編集（形の変わった apply_patch など）は審査する。
-  (target.operation.action !== "edit" || target.resources.length === 0 || target.resources.some(isProtectedPath))
+  // 保護するファイルかは、書き方を変えたもの（.git\.\hooks、::$DATA、短い名前、リンクの先）も含めて見る。
+  (target.operation.action !== "edit" ||
+    target.resources.length === 0 ||
+    target.resources.some((path) => isProtectedEdit(path, target.operation.directory)))
+
+/** 人とのやりとりそのものの道具。許可の画面の前でも、人の代わりに答えない。 */
+const INTERACTIVE: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"])
+
+/**
+ * 許可の画面の前（PermissionRequest）で、審査の対象外の操作も審査して、人に尋ねずに決めるか。
+ * 計画を立てている間（plan）は、各CLIの通常の確認に任せる。
+ */
+const answersPrompt = (input: HookInput) =>
+  input.hook_event_name === "PermissionRequest" && !INTERACTIVE.has(input.tool_name) && input.permission_mode !== "plan"
+
+const WORKSPACE_EDIT: Verdict = { effect: "allow", reason: "固定規則: 作業場所の中の編集", source: "rule" }
 
 /** 画面に出す状態。Codexの PreToolUse は確認を返せず拒否になるので、実際の結果に合わせる。 */
 const shown = (host: Host, event: string, effect: Effect): Effect =>
@@ -90,19 +106,37 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     const loaded = await loadSettings(options.configPath ?? configPath(env))
     const parsed = loaded.ok ? parseConfig(loaded.settings.options) : ({ ok: false, error: loaded.error } as const)
     if (!parsed.ok) {
-      // 設定の誤りでも、対象の操作は無審査で通さない。
+      // 設定の誤りでも、対象の操作は無審査で通さない（許可の画面の前なら、そのまま人に尋ねる）。
       if (!isTarget(DEFAULT_ACTIONS, target)) return undefined
       return fail(`設定の誤り（${parsed.error}）`)
     }
     const { config } = parsed
-    if (!isTarget(config.actions, target) || !loaded.ok) return undefined
+    if (!loaded.ok) return undefined
+    // 審査の対象外の操作は、実行の前には各CLIの通常の流れに任せる。ただし許可の画面が出る直前なら、
+    // 人に尋ねる代わりに審査して決める（人に尋ねるのは、審査で決められなかったときだけにする）。
+    const targeted = isTarget(config.actions, target)
+    if (!targeted && !answersPrompt(input)) return undefined
     base = { ...base, mode: config.mode }
-    const digest = digestOf(operation)
-    // Codexは承認が要る操作で、実行の前（PreToolUse）と承認の画面の前（PermissionRequest）の2回呼ぶ。
+    const commands = [operation.content, ...operation.segments]
+    async function keepPrompt() {
+      if (!config.resolveAsk || input.permission_mode === "plan") return true
+      if (host === "claude") {
+        const rules = await loadClaudeAskRules(input.cwd, env, options.platform)
+        return !rules || rules.some(rule => matchesClaudeRule(rule, {
+          tool: input.tool_name, input: input.tool_input, cwd: input.cwd, commands,
+        }, env, options.platform))
+      }
+      if (operation.action !== "shell") return false
+      const rules = await loadCodexPromptRules(input.cwd, env)
+      return !rules || rules.some(rule => matchesCodexRule(rule, commands))
+    }
+    if (!targeted && config.mode === "enforce" && await keepPrompt()) return undefined
+    const digest = digestOf(input.tool_name, operation)
+    // 許可の画面が出る操作では、実行の前（PreToolUse）と画面の前（PermissionRequest）の2回呼ばれる。
     // 直前に同じ操作を許可していれば、審査も件数もくり返さない。
-    if (host === "codex" && event === "PermissionRequest" && config.mode === "enforce") {
+    if (event === "PermissionRequest" && config.mode === "enforce") {
       const earlier = await recentVerdict(log.path, digest, Date.now())
-      if (earlier) return config.resolveAsk ? respond(host, event, "allow", earlier) : undefined
+      if (earlier) return await keepPrompt() ? undefined : respond(host, event, "allow", earlier)
     }
 
     const apis = (options.apis ?? ((providers) => directApis(providers, env)))(loaded.settings.providers)
@@ -117,7 +151,12 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       text: textDecisions(apis.text),
       sessions: transcriptReader(host, input.transcript_path),
     }
-    const verdict = await review(deps, input.session_id, operation, (stage) => notify("reviewing", STAGE_LABELS[stage], ""))
+    const reviewed =
+      !targeted && operation.action === "edit" && insideWorkspace(target.resources, input.cwd)
+        ? WORKSPACE_EDIT
+        : await review(deps, input.session_id, operation, (stage) => notify("reviewing", STAGE_LABELS[stage], ""))
+    // 長すぎて審査できないものは、対象外の操作なら拒否せず、これまでどおり人に尋ねる。
+    const verdict = !targeted && reviewed === TOO_LONG ? failure("長すぎて審査できない操作") : reviewed
     if (deps.detected.method !== undefined && deps.detected.method !== known) await saveMethod(methods, model, deps.detected.method)
     const elapsedMs = Math.round(performance.now() - start)
     notify(config.mode === "observe" ? verdict.effect : shown(host, event, verdict.effect), explain(verdict), verdict.source, {
@@ -138,7 +177,7 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
         .catch(() => {})
     if (config.mode === "observe") return undefined
     // 権限設定の ask を残すなら、許可は返さず、各CLIの通常の確認に任せる。
-    if (verdict.effect === "allow" && !config.resolveAsk) return undefined
+    if (verdict.effect === "allow" && await keepPrompt()) return undefined
     return respond(host, event, verdict.effect, explain(verdict))
   } catch (error) {
     return fail(describe(error))
@@ -148,9 +187,10 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
 }
 
 /** 同じ操作かを見分ける値。短い秘密を総当たりで確かめられないよう、伏せた後の内容から作る。 */
-const digestOf = (operation: { action: string; content: string; directory: string }) =>
+// 同じ文字列でも、ツールやシェルが違えば別の操作として扱う（Bash の許可を PowerShell に使い回さない）。
+const digestOf = (tool: string, operation: { action: string; content: string; directory: string; shell?: string | undefined }) =>
   createHash("sha256")
-    .update(`${operation.action}\n${operation.directory}\n${redact(operation.content)}`)
+    .update(`${tool}\n${operation.shell ?? ""}\n${operation.action}\n${operation.directory}\n${redact(operation.content)}`)
     .digest("hex")
     .slice(0, 32)
 
@@ -159,18 +199,8 @@ const modelName = (model: { providerID: string; id: string; variant?: string }) 
 
 /** 判定を、各CLIのフックの出力の形にする。 */
 export function respond(host: Host, event: string, effect: Effect, reason: string): HookOutput {
-  if (host === "claude") {
-    if (event !== "PreToolUse") return undefined
-    return {
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: effect,
-        permissionDecisionReason: effect === "allow" ? reason : message(effect, reason),
-      },
-    }
-  }
   if (event === "PermissionRequest") {
-    // 承認の画面を出す前の判断。要確認なら、そのまま人に尋ねる。
+    // 許可の画面を出す前の判断（どちらのCLIも同じ形）。要確認なら、そのまま人に尋ねる。
     if (effect === "ask") return undefined
     return {
       hookSpecificOutput: {
@@ -180,6 +210,14 @@ export function respond(host: Host, event: string, effect: Effect, reason: strin
     }
   }
   if (event !== "PreToolUse") return undefined
+  if (host === "claude")
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: effect,
+        permissionDecisionReason: effect === "allow" ? reason : message(effect, reason),
+      },
+    }
   // Codexの PreToolUse は許可と確認を返せない。許可は通常の流れに任せ、確認は拒否にする
   // （確認を返すとフックの失敗とみなされ、そのまま実行されるため）。
   if (effect === "allow") return undefined

@@ -429,6 +429,8 @@ class Parser {
   #expression(): Info {
     const operands: Info[] = []
     let onlyComma = true
+    /** 最初の演算子がコンマ（左が配列になる）。 */
+    let commaFirst = false
     for (;;) {
       this.#space()
       let unary = false
@@ -440,6 +442,7 @@ class Parser {
       operands.push(unary ? UNKNOWN : operand)
       this.#space()
       if (this.#char === ",") {
+        if (operands.length === 1) commaFirst = true
         this.#i++
         this.#space(true)
         continue
@@ -449,10 +452,12 @@ class Parser {
       this.#space(true)
     }
     if (operands.length === 1) return operands[0] as Info
-    if (onlyComma)
-      return { path: operands.every((item) => item.path), text: operands.every((item) => item.text), str: false }
-    const strings = operands.some((item) => item.str)
-    return { path: false, text: strings, str: strings && operands.every((item) => item.str) }
+    const texts = operands.every((item) => item.text)
+    if (onlyComma) return { path: operands.every((item) => item.path), text: texts, str: false }
+    // 左が1つの文字列なら、結果は文字列（か真偽値）になる。左が配列なら、FileInfoなどの要素が残る
+    // （「@(Get-Item a) + ''」の .Replace はファイルを上書きする）。
+    const text = texts || (operands[0]?.str === true && !commaFirst)
+    return { path: false, text, str: text && operands.every((item) => item.str) }
   }
 
   #operand(): Info {
@@ -679,9 +684,16 @@ class Parser {
       return { ...staticToken(value), quoted: true }
     }
     if (this.#char === '"') {
+      const start = this.#i
       const { value, dynamic, info } = this.#double()
-      // 場所は変数でも、道具の名前は固定のもの。
-      if (dynamic && (!info.path || !/^\u0001[\\/][^\u0001]*[\\/][\w-]+(\.exe)?$/.test(value))) return fail()
+      // 場所は作業場所の変数でも、道具の名前は固定のもの（$env:TEMP などの下の仮想環境は信用しない）。
+      if (
+        dynamic &&
+        (!info.path ||
+          !/^\u0001[\\/][^\u0001]*[\\/][\w-]+(\.exe)?$/.test(value) ||
+          !/^"\$(PWD|PSScriptRoot)[\\/]/i.test(this.#text.slice(start, this.#i)))
+      )
+        return fail()
       return { ...staticToken(value.replaceAll("\u0001", "v")), quoted: true }
     }
     return this.#argument()

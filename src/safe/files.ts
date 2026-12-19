@@ -11,7 +11,7 @@ const broadSuffix = (value: string) =>
 export const reader: Check = (args) =>
   args.every(({ value, dynamic }) => (dynamic ? !broadSuffix(value) : !BROAD.test(value)))
 /** 引用符の中は検索パターンなので、ワイルドカードとは見ない。 */
-export const patternReader: Check = (args) =>
+const patternReader: Check = (args) =>
   args.every(({ value, quoted, dynamic }) => dynamic || quoted || !BROAD.test(value))
 export const selectString: Check = (args) => {
   let name = ""
@@ -28,18 +28,53 @@ export const selectString: Check = (args) => {
   }
   return true
 }
-export const grep: Check = (args) =>
-  patternReader(args) &&
-  (!args.some(({ value }) => /^-[a-zA-Z]*[rR]|^--(dereference-)?rec/.test(value)) ||
-    args.some(({ value }) => /^--include=\S*\.\w+$/.test(value)))
+/**
+ * findstr はパターンの後のファイルのワイルドカードを自分で展開するので、引用していても見る。
+ * /C:・/G: でパターンを渡したときは、残りがすべてファイル。/F: はファイルの一覧を別のファイルから読む。
+ */
+export const findstr: Check = (args) => {
+  let pattern = !args.some(({ value, dynamic }) => !dynamic && /^\/[cg]:/i.test(value))
+  for (const { value, dynamic } of args) {
+    if (!dynamic && value.startsWith("/")) {
+      if (/^\/f:/i.test(value)) return false
+      continue
+    }
+    if (pattern) {
+      pattern = false
+      continue
+    }
+    if (dynamic ? broadSuffix(value) : BROAD.test(value)) return false
+  }
+  return true
+}
+/** GNU grep の --include（一意な省略形も受け付ける）。 */
+const INCLUDE = /^--inc(?:l(?:u(?:de?)?)?)?(?:=|$)/
+export const grep: Check = (args) => {
+  if (!patternReader(args)) return false
+  // -r・-R のほか、-d recurse（-drecurse・--directories=recurse）も再帰になる。
+  if (!args.some(({ value }) => /^-[a-zA-Z]*[rRd]|^--(?:dereference-)?rec|^--d/.test(value))) return true
+  // 再帰では、すべての --include が拡張子で絞ったものだけ（引用していても見る）。
+  const globs = args.flatMap(({ value }, index) => {
+    const match = INCLUDE.exec(value)
+    if (!match) return []
+    return [match[0].endsWith("=") ? value.slice(match[0].length) : (args[index + 1]?.value ?? "")]
+  })
+  return globs.length > 0 && globs.every((glob) => /^\*\.\w+$/.test(glob) && isNarrow(glob))
+}
 
 const FIND_OPTIONS = new Set(
   "-name -iname -path -ipath -wholename -type -maxdepth -mindepth -not -o -or -a -and -size -mtime -mmin -newer -print -print0 -empty -prune -regex -iregex -L -P -H -xdev -mount".split(
     " ",
   ),
 )
+/** Windows の find.exe は、引用したワイルドカードも自分で展開する。ワイルドカードは名前の条件の値だけ。 */
 export const find: Check = (args) =>
-  args.every(({ value, glob }) => !glob && (!isOption(value) || FIND_OPTIONS.has(value)))
+  args.every(
+    ({ value, glob }, index) =>
+      !glob &&
+      (!isOption(value) || FIND_OPTIONS.has(value)) &&
+      (!/[*?[]/.test(value) || /^-(i?name|i?path|wholename|i?regex)$/.test(args[index - 1]?.value ?? "")),
+  )
 export const sed: Check = (args) =>
   args[0]?.value === "-n" &&
   /^(\d+(,(\+?\d+|\$))?p;?)+$|^\/[^\/]+\/(,(\/[^\/]+\/|\+\d+|\$))?p$/.test(args[1]?.value ?? "") &&

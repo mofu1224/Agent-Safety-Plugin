@@ -52,7 +52,7 @@ OpenCodeのCLIの入力欄の下（パス名の上）に、開いている会話
 
 ## 必要なもの
 
-- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3・2.6.0・2.6.3で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
+- OpenCode 2.2.0以降（2.2.0・2.3.0・2.4.0〜2.4.3・2.6.0・2.6.3・2.6.4で動作を確認。2.1以前には審査のAPIがありません。審査に使うAPIは実験的なため、更新時は動作を確認してください）
 - Windows・macOS・Linuxのいずれか。シェルはPowerShell・bash・zsh・sh（ほかのシェルでは、安全な操作もモデルが審査します）
 - OpenCodeで使えるモデル1つ
 
@@ -128,13 +128,33 @@ npm run mode -- observe
 
 `enforce` は、シェルとシェル相当のMCPの基本設定も `ask` にします。プラグインを読み込めないときに、無審査ではなく人への確認になります。動いている間は、審査の結果だけで決まります。`--package <配置先>` を付けると使う版も差し替え、`--config <設定ファイル>` で対象を指定できます。
 
-リポジトリを複製せずに使うときは、読み込めないときの備えとして、`permissions` の全体の規則（`"action": "*"`）より後ろに次を書いてください。後の一致が優先されるので、さらに後ろで同じ操作を `allow` にすると備えになりません（`npm run mode -- enforce` はこの場合に知らせます）。シェル相当のMCPを使うなら、その操作名も足します。
+リポジトリを複製せずに使うときは、読み込めないときの備えとして、`permissions` の全体の規則（`"action": "*"`）より後ろに次を書いてください。後の一致が優先されるので、さらに後ろで同じ操作を `allow` にすると備えになりません（`npm run mode -- enforce` はこの場合に知らせます）。シェル相当のMCPを使うなら、その操作名も足します。備えとして書いた操作は、同じファイルの `options` の `managedFallback` にも並べてください。無いと自分で決めた確認とみなし、審査に通っても毎回人に確認します。
 
 ```jsonc
-{ "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }] }
+{
+  "plugins": [
+    {
+      "package": "github:mofu1224/Agent-Safety-Plugin",
+      "options": { "model": "openrouter/liquid/d1.3-ultra", "managedFallback": ["shell"] }
+    }
+  ],
+  "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }]
+}
 ```
 
-`observe` に戻すと、上の操作に付いた全体の `ask` は、自分で書いたものも外れます。
+`observe` に戻すと、`managedFallback` にある操作の全体の `ask` だけを外します。自分で書いた確認は残ります。
+
+### 2.2.0以前からの更新
+
+以前の版の `enforce` が足した `ask` には、`managedFallback` の印がありません。そのまま新しい版にすると、すべてのコマンドで人に確認します。配置先の差し替えと一緒に、`--adopt` で引き継いでください。
+
+```sh
+npm run mode -- enforce --package <新しい配置先> --adopt
+```
+
+- `--adopt` は、シェルとシェル相当のMCPの全体（`"resource": "*"`）に付いた `ask` を、すべて備えとして扱います。`git push *` のように範囲を絞った確認は、そのまま残ります。
+- 複製せずに `github:` で使っている場合は、上の例のように `managedFallback` を手で足してください。
+- 2.2.0以前の版は `managedFallback` を読めず、設定の誤りとしてすべて確認にします。前の版へ戻すときは、`package` と一緒に `managedFallback` も消してください。
 
 ## 設定
 
@@ -181,11 +201,16 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 | `onRisk` | `deny` | 危険で承認のない操作の扱い。`ask` は人に確認する |
 | `actions` | シェル、シェル相当のMCP（`*_bash`・`*_execute_command` など名前で判断）、保護するファイルの編集（`edit`） | 審査する権限アクション。`*` を使える。名前から分からないMCPのツールは足す。指定すると既定の一覧を置き換える |
 | `safeCommands` | `[]` | モデルを通さずに許可するコマンド。全体が一致するものだけ。末尾の ` *` は0個以上の引数を表す。ただし記号（`& | < > ^ % ! " ; $` など）・ワイルドカード（`* ? [`）を含むもの、`-` で始まるもの（オプション）、作業場所の外を指すもの（`/`・`\`・`~` で始まる、`C:` などのドライブ、パスの区切りとしての `..`）は当てはまらない。`["./tool.cmd check", "./tool.cmd search *"]` のように書く |
-| `resolveAsk` | `true` | 権限設定が `ask` の操作も、人に確認せずモデルに判断させる |
+| `resolveAsk` | `true` | CLIが既定で確認する操作を、固定規則またはモデルで審査する |
+| `managedFallback` | なし | 読み込めないときの備えとして、全体を `ask` にした操作の一覧。`npm run mode` が書く。ここにある操作の全体の `ask` は、自分で決めた確認とみなさない |
 | `audit` | `true` | 監査記録を残す |
 | `auditCommands` | `false` | 監査記録に、秘匿処理したコマンドを含める |
 
-個別に `ask` とした規則も、審査に通れば許可されます（`resolveAsk`）。
+既定の確認だけを代行します。明示した確認規則に一致すれば、審査に通っても確認を残します。拒否は解除しません。既定で許可されている操作の審査範囲は変わりません。
+
+確認規則は、OpenCodeのJSON・JSONCの `permissions`（旧 `permission` とエージェント別設定を含む）、Claude Codeの `permissions.ask`、Codexの `.rules` の静的な `prefix_rule` から読み取ります。読み込めないときの備えの `ask` は `managedFallback` で区別します（以前の版で足したものは[引き継ぎ](#220以前からの更新)が要ります）。読めない設定ファイルがあるときは、確認を残します。計画中のエージェント（`plan`）でも、シェルなど審査の対象の操作は同じように審査し、それ以外の確認は人に任せます。
+
+CLIから規則の出所が通知されないため、Markdownのエージェント設定、動的な規則、起動引数や複雑なパターンなどは判別できない場合があります。必ずCLIの確認を残す場合は `resolveAsk: false` を指定してください。
 
 監査記録は `$XDG_STATE_HOME/agent-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。
 
@@ -247,12 +272,14 @@ npm run hooks -- claude --package <配置先>
 npm run hooks -- codex --package <配置先>
 ```
 
-- Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` に登録します。
+- Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。
 - Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
 - 同時に、[審査の状態の表示](#審査の状態の表示)も登録します。要らないときは `--no-status` を付けます。
 - `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` でフックの登録先を、`--status-file <設定ファイル>` で表示の登録先を変えられます。`--remove` で外します。`--file` だけを指定したCodexでは、表示は登録しません。
-- 登録し直しても、登録したフックの `matcher` に自分で足したツールは残ります（新しい版で増えたツールは足されます）。
-- 表示を登録できないとき（配置先のパスに `'` がある、`config.toml` を書き換えられない形など）は、理由を出して、フックだけを登録します。
+- 登録し直しても、登録したフックの `matcher` に自分で足したツールは残ります（新しい版で増えたツールは足されます）。`*` や空にしたときは、そのまま残します。
+- Windowsでは、フックの起動の1行に引用符を使いません。Codexはフックを利用者のシェル（PowerShellなど）で起動し、引用符で始まる1行はコマンドとして動かず、審査されないまま実行されるためです。空白や記号を含むフォルダは 8.3 形式の短い名前に直し、短い名前が無効なドライブでは登録を止めます。そのときは空白や記号の無いパスに配置してください。
+- `--remove` や `observe` への切替で外した項目の中に書いたコメントは、項目と一緒に消えます。
+- 表示を登録できないとき（`config.toml` を書き換えられない形など）は、理由を出して、フックだけを登録します。Codexの `[mcp_servers.agent-safety-status]` に自分で足した項目（`enabled` など）は、入れ直しても残ります。
 
 登録した形のまま、各CLIと同じ起動の仕方でフックと表示の入口を動かして確かめられます。CLIを更新したときや、配置した版を使い始める前に実行してください。審査は接続済みのOpenCodeが中継し（`OPENCODE_BIN` は[開発](#開発)を参照）、`--offline` では代役が答えます。`--model` は `openrouter/<モデル>` だけを受け付け、本物の鍵（`*_API_KEY`・`*_TOKEN`）はフックへ渡しません。
 
@@ -286,34 +313,49 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 - 更新が約1秒ごとなので、短い審査では「審査中」が出ないまま結果になることがあります。審査している間は、各CLIもフックの実行中の表示を出します。
 - 「まだ審査なし」は、この会話で審査の記録がないことだけを表します。Codexでフックを信頼していないときも、この表示のままです。
 - Codexで出し直せる項目は、`model`・`model-with-reasoning`・`reasoning`・`current-dir`・`run-state`・`permissions`・`context-used`・`context-remaining`・`codex-version`・`thread-id`・`thread-name` です。ほかの項目は出ません。
-- Codexは承認が要る操作で、実行の前と承認の画面の前の2回フックを呼びます。直前（2分以内）に同じ会話で同じ操作を許可していれば、2回目は審査し直さず、件数も1つと数えます。
+- 許可の画面が出る操作では、どちらのCLIも実行の前と許可の画面の前の2回フックを呼びます。直前（2分以内）に同じ会話で同じ操作を許可していれば、2回目は審査し直さず、件数も1つと数えます。
 - フックが打ち切られるなどで結果が届かない審査は、約65秒後に「? 中断 審査の結果が届きません」と出します。
 - Claude Codeでも、許可を求める画面などが出ている間は、表示が隠れます。
 - 表示のために、秘匿処理をしたコマンド（先頭の300文字）と結果を、監査記録と同じ場所の `status` フォルダ（`$XDG_STATE_HOME/agent-safety-plugin/status`、未設定時は `~/.local/state` の下）に書きます。`auditCommands` が `false` でも書きます。3日間更新のない記録は消します。
-- Claude Codeの表示は、`node` の場所に空白などがあると（Windowsの `C:\Program Files\nodejs` など）、PATHにある `node` で動かします。フックより古い `node` がPATHにあると、表示だけが動きません。
+- Claude Codeの表示は、登録した `node` で動かします。Windowsでは、フックと同じく引用符を使わない形（`C:/PROGRA~1/nodejs/node.exe` など）で登録します。
 - Claude Codeをプラグインとして入れたときは、表示は登録されません。`statusLine` に `{ "type": "command", "command": "node <配置先>/src/statusline.ts agent-safety-plugin", "refreshInterval": 1 }` を書いてください。パスの区切りは `/` で、空白を含むパスは `'…'` で囲みます。末尾の `agent-safety-plugin` は目印で、これがあると `npm run hooks` で入れ替えと削除ができます。
 
 ### OpenCodeとの違い
 
 | 状況 | Claude Code | Codex CLI |
 | --- | --- | --- |
-| 許可 | 許可を返し、確認を省く（設定の `deny`・`ask` の規則は残る） | 何も返さず、Codexの通常の流れに任せる。承認が要る操作は、承認の画面の前（`PermissionRequest`）でもう一度審査し、許可する |
+| 許可 | 明示した確認規則があれば通常の流れに任せ、既定の確認は省く | 実行前は通常の流れに任せ、既定の確認は `PermissionRequest` で許可する |
 | 拒否 | 拒否 | 拒否 |
 | 要確認 | 人に確認（`-p` などの非対話では拒否） | 拒否（`PreToolUse` は確認を返せない）。承認の画面の前なら、人に確認 |
-| フックを起動できない、時間切れ | 実行させない（`onFailure: "block"`） | Codexの仕様で、そのまま実行される |
+| フックを起動できない、時間切れ | 実行させない（`onFailure: "block"`）。許可の画面の前では、そのまま画面を出す | Codexの仕様で、そのまま実行される |
 
-- 審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。ほかのツールを審査するときは、`actions` と、登録したフックの `matcher` の両方に足してください。
-- 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
+- 実行の前に審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。ほかのツールを実行の前にも審査するときは、`actions` と、登録した `PreToolUse` のフックの `matcher` の両方に足してください（許可の画面の前は、[次の節](#人に尋ねる場面を減らす)のとおり全部を審査します）。
+- 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。CLIが発言の形で差し込む知らせ（バックグラウンドの作業の結果の `<task-notification>` など）は、ユーザーの発言として読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
 - 会話記録（`~/.claude/projects`、`~/.codex/sessions`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
 - フック1回にかかる時間は、固定規則で決まるものが約0.15秒、モデルの審査が要るものが約1秒です（Windows、`liquid/d1.3-ultra` での実測）。
 - `observe` でも、審査が終わるまでツールの実行を待たせます。
 - 監査記録には、呼び出し元を `host` として残します。
 
+### 人に尋ねる場面を減らす
+
+許可の画面が出る直前（`PermissionRequest`）には、既定の確認なら通常の審査対象外の操作も審査します。明示した確認規則があるときや、審査で決められなかったときは人に尋ねます。
+
+| 許可の画面が出る操作 | 扱い |
+| --- | --- |
+| 審査の対象の操作（シェル、保護するファイルの編集、`actions` に当たるMCP） | 実行の前と同じ審査。直前に許可していれば、審査し直さずに許可 |
+| 作業場所（フックの `cwd`）の中のファイルの編集で、保護するファイルでも、秘密情報らしいパスでも、自動で動く設定（`.mcp.json`、`.vscode/`、`.husky/`、`.claude/`、`.codex/`、`.github/workflows/`、`AGENTS.md`・`CLAUDE.md` など）でもないもの。リンクの先が作業場所の外なら、外の編集として扱う | モデルを通さずに許可（`固定規則: 作業場所の中の編集`） |
+| それ以外（作業場所の外の編集、`WebFetch`、承認の要るほかのツールなど） | モデルで審査し、許可か拒否を返す |
+| `AskUserQuestion`・`ExitPlanMode`、計画モード（`plan`）の間の操作 | 審査せず、各CLIの通常の画面に任せる |
+
+- `resolveAsk: false` では許可を返さず、`observe` では何も返しません。どちらも、これまでどおり人に尋ねます。
+- 実行の前（`PreToolUse`）に対象外の操作を審査しないのは変わりません。許可の画面が出ない操作（各CLIの設定で許可済みのものなど）は、審査しません。
+- 作業場所の中の編集を許可するのは、各CLIが許可の画面を出すときだけです。編集の中身は見ません（Gitなどで戻せる前提です）。
+
 ## 限界
 
 - サンドボックスではありません。許可した後の動作は制限できません。
 - 実行されるスクリプトファイルの中身は読みません。`npm test`、`./check.ps1`、`python tools/verify_x.py` のような、名前から検証と分かるものはモデルを通さないため、書き換えられたスクリプトもそのまま実行されます。
-- ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCode・Claude Code・Codex CLIとこのプラグインの設定だけを審査します。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
+- ファイル編集は、Gitの設定やフック、SSH、シェルの設定、OpenCode・Claude Code・Codex CLIとこのプラグインの設定だけを審査します（Claude Code・Codex CLIで許可の画面が出るときは、作業場所の外の編集も審査します）。`webfetch`、Code Modeの `fetch`、画面操作のMCPは既定では審査しません。
 - 固定規則で許可する `git status` などは、展開済みの信頼できないリポジトリの `.git/config` の影響を受けることがあります。
 - 作業場所の中に置いた道具（`./tools/git.exe` など）は、同じ名前の別物を置けるため、仮想環境（`.venv/Scripts`・`venv/bin` など）と `node_modules/.bin` のものだけを固定規則で許可します。`python -m` は決まったモジュールだけで、場所を指定した Python は仮想環境か標準のインストール先のものだけです。ほかはモデルの審査に回します。
 - 禁止の判定（システム全体の削除など）は、コマンドを構文として読んで行い、引用の中の文字列（コミットのメッセージなど）では拒否しません。`bash -c`・`pwsh -c`・`cmd /c`・`ssh`・`eval`・`Invoke-Expression` の中身と、`env`・`timeout`・`xargs`・`Start-Process` などが起動するコマンドも判定に含めます。

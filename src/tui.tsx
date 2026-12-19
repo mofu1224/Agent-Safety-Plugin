@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { BoxRenderable } from "@opentui/core"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { isStatus, STATUS_RPC } from "./status.ts"
-import { EMPTY, fit, GRAY_STRENGTH, render, STALE_MS, tint, updateBoards, type Board, type Tone, type View } from "./view.ts"
+import { EMPTY, fit, GRAY_STRENGTH, needsTick, render, tint, updateBoards, type Board, type Tone, type View } from "./view.ts"
 
 const TICK_MS = 100
 
@@ -147,9 +147,9 @@ const plugin: Plugin.Definition = {
           const board = () => (input.sessionID ? (boards()[rootOf(input.sessionID)] ?? EMPTY) : EMPTY)
           onMount(() => {
             // 終了の知らせが来ずに古くなった審査のために、描き直し続けない。
+            // 最後に描いた時刻で決め、時計が飛んでも「中断」へ切り替えてから止める。
             const timer = setInterval(() => {
-              const at = Date.now()
-              if (board().active.some((item) => at - item.since < STALE_MS + TICK_MS)) setNow(at)
+              if (needsTick(board(), now())) setNow(Date.now())
             }, TICK_MS)
             onCleanup(() => clearInterval(timer))
           })

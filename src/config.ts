@@ -29,7 +29,7 @@ export interface Config {
   readonly safeCommands: readonly string[]
   /** 危険で承認のない操作をどうするか。ask にすると人に確認する。 */
   readonly onRisk: "deny" | "ask"
-  /** 権限設定が ask の操作も、人に確認せずモデルに判断させるか。 */
+  /** CLIの既定で確認になる操作を、人の代わりに審査するか。利用者が明示した確認は、どちらでも残す。 */
   readonly resolveAsk: boolean
   readonly audit: boolean
   /** 監査記録に秘匿済みのコマンドを残すか。 */
@@ -100,6 +100,7 @@ const KEYS = new Set([
   "onRisk",
   "safeCommands",
   "resolveAsk",
+  "managedFallback",
   "audit",
   "auditCommands",
 ])
@@ -143,6 +144,9 @@ export function parseConfig(options: unknown): ConfigResult {
     return fail("actions は空でない文字列の配列です")
 
   if (!isRecord(thresholds)) return fail("thresholds がオブジェクトではありません")
+  if (options.managedFallback !== undefined &&
+      (!Array.isArray(options.managedFallback) || !options.managedFallback.every((item) => typeof item === "string" && item !== "")))
+    return fail("managedFallback は空でない文字列の配列です")
   for (const [key, value] of Object.entries(thresholds)) {
     if (!Object.hasOwn(DEFAULT_THRESHOLDS, key)) return fail(`未知のしきい値です: ${key}`)
     if (typeof value !== "number" || !(value > 0 && value <= 1))

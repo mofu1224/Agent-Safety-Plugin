@@ -190,7 +190,7 @@ async function withServer(
       plugins: [
         {
           package: slashed(plugin),
-          options: { model: values.model, mode: "enforce", auditCommands: true, ...options.plugin },
+          options: { model: values.model, mode: "enforce", managedFallback: FALLBACK_ACTIONS, auditCommands: true, ...options.plugin },
         },
       ],
       providers: {

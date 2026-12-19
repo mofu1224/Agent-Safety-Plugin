@@ -1,0 +1,95 @@
+/**
+ * 編集するファイルのパスを、書き方によらず同じものとして見分ける。
+ * 保護するファイルの判定と、作業場所の中かの判定の前に使う。書き方を変えて判定を逃れられないようにする
+ * （「.git\\hooks」「.git\.\hooks」「x\..\」、Windowsの代替データストリーム「::$DATA」、末尾の . と空白、
+ * 8.3 形式の短い名前、作業場所の中のリンクやジャンクションの先）。
+ */
+import { realpathSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, resolve } from "node:path"
+import { isProtectedPath, isSensitive } from "./sensitive.ts"
+
+const windows = process.platform === "win32"
+
+/** 書き方の揺れをならした絶対パス。ファイルシステムは見ない。 */
+export function normalizePath(path: string, base = ""): string {
+  let value = path
+  if (windows) {
+    // \\?\C:\… と \\.\C:\… は、ふつうの C:\… と同じ。
+    value = value.replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, "")
+    // ドライブの後のコロンは、代替データストリームの指定（file:stream、file::$DATA）。
+    const drive = /^[A-Za-z]:/.test(value) ? 2 : 0
+    const colon = value.indexOf(":", drive)
+    if (colon >= 0) value = value.slice(0, colon)
+    // Windowsは、名前の末尾の . と空白を無視する（. と .. は除く）。
+    value = value
+      .split(/[\\/]/)
+      .map((part) => (part === "." || part === ".." ? part : part.replace(/[. ]+$/, "")))
+      .join("\\")
+  }
+  return base === "" ? resolve(value) : resolve(base, value)
+}
+
+/** 実際の場所。リンクの先と、長い名前にする。無い部分は、ある所までをたどって後ろを足す。 */
+export function realPath(path: string): string {
+  const rest: string[] = []
+  let current = path
+  for (;;) {
+    try {
+      return join(realpathSync.native(current), ...rest.toReversed())
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return path
+      rest.push(basename(current))
+      current = parent
+    }
+  }
+}
+
+/** 判定に使う、同じファイルの書き方（元の書き方、ならした形、実際の場所）。 */
+export function pathForms(path: string, base = ""): string[] {
+  const normal = normalizePath(path, base)
+  return [...new Set([path, normal, realPath(normal)])]
+}
+
+/**
+ * どの書き方でも、保護するファイルか。相対パスは base から読む。base が分からなければ、
+ * プロセスの場所から読み違えないよう、元の書き方だけで見る。
+ */
+export const isProtectedEdit = (path: string, base = "") =>
+  base === "" && !isAbsolute(path) ? isProtectedPath(path) : pathForms(path, base).some(isProtectedPath)
+
+/**
+ * 作業場所の中でも、許可の画面の前でモデルを通さずに許可しないファイル。エージェントへの指示、
+ * MCPやエディターの自動実行、Gitのフック管理、CIの設定など、書き換えるとコードの実行や指示の変更につながるもの。
+ */
+const AUTOMATION =
+  /(^|[\\/])(\.mcp\.json$|\.vscode[\\/]|\.idea[\\/]|\.husky[\\/]|\.claude[\\/]|\.codex[\\/]|\.agents?[\\/]|\.cursor[\\/]|\.github[\\/]workflows[\\/]|\.gitlab-ci\.ya?ml$|\.devcontainer[\\/]|(CLAUDE|AGENTS)(\.[\w-]+)?\.md$|\.envrc$|\.gitattributes$|\.gitmodules$)/i
+
+/** 作業場所の中の、保護も秘密情報も自動実行もないファイルだけを変える編集か。リンクの先も含めて確かめる。 */
+export function insideWorkspace(resources: readonly string[], cwd: string): boolean {
+  if (cwd === "" || resources.length === 0) return false
+  const root = realPath(normalizePath(cwd))
+  const contains = (path: string) => {
+    const inner = windows ? relativeWin(root, path) : relativePosix(root, path)
+    return inner !== undefined && inner !== ""
+  }
+  return resources.every((path) => {
+    const forms = pathForms(path, cwd)
+    const real = forms.at(-1) ?? path
+    return contains(real) && !forms.some((form) => isProtectedPath(form) || isSensitive(form) || AUTOMATION.test(form))
+  })
+}
+
+/** root の中なら、root からの相対パス（root そのものは ""）。外なら undefined。 */
+function relativeWin(root: string, path: string): string | undefined {
+  const a = root.replace(/[\\/]+$/, "").toLowerCase()
+  const b = path.toLowerCase()
+  if (b === a) return ""
+  return b.startsWith(`${a}\\`) ? path.slice(a.length + 1) : undefined
+}
+
+function relativePosix(root: string, path: string): string | undefined {
+  const a = root.replace(/\/+$/, "")
+  if (path === a) return ""
+  return path.startsWith(`${a}/`) ? path.slice(a.length + 1) : undefined
+}

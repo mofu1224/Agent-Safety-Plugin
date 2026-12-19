@@ -25,9 +25,13 @@ export interface SessionReader {
   messages(sessionID: string): Promise<readonly SessionMessage[]>
 }
 
-/** PowerShellの -EncodedCommand。PowerShellは -ec と、名前の先頭からの省略（-e、-en、-enco など）を受け付ける。 */
+/**
+ * PowerShellの -EncodedCommand。PowerShellは -ec と、名前の先頭からの省略（-e、-en、-enco など）を受け付け、
+ * 先頭の - の代わりに / や – — ― も受け付ける。-ArgumentList '-enc','…' や "-enc" … のように、
+ * 引用符やコンマを挟んで値を書く形と、-enc:… の形も読む。
+ */
 const ENCODED =
-  /\s[-/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)\s+["']?([A-Za-z0-9+/=]{8,})/gi
+  /[\s"',][-/\u2013\u2014\u2015](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)["']?(?:\s*,\s*|\s+|:)["']?([A-Za-z0-9+/=]{8,})/gi
 
 function encodedParts(command: string): { readonly source: string; readonly text: string }[] {
   return [...command.matchAll(ENCODED)].map(([, source = ""]) => ({
@@ -139,10 +143,13 @@ const tailRedacted = (text: string, max: number) => tail(redact(text.slice(-(max
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max / 2)}…<TRUNCATED>…${text.slice(-max / 2)}` : text
 
-/** ユーザーが書いていない挿入文と貼り付けを除く。貼り付けの中の指示を承認とみなさないため。 */
+/**
+ * ユーザーが書いていない挿入文と貼り付けを除く。貼り付けの中の指示を承認とみなさないため。
+ * 閉じない開始札が並ぶ長い発言で時間がかからないよう、札の中の長さには上限を付ける。
+ */
 function stripInjected(text: string): string {
   return text
-    .replace(/<(system-reminder|system-update|pasted_content)\b[^>]*>[\s\S]*?(<\/\1[^>]*>|$)/gi, "<OMITTED>")
+    .replace(/<(system-reminder|system-update|pasted_content)\b[^>]{0,200}>[\s\S]*?(<\/\1[^>]{0,200}>|$)/gi, "<OMITTED>")
     .trim()
 }
 

@@ -81,6 +81,17 @@ function parse(lines: readonly string[]): unknown[] {
 
 /** ユーザーが書いていない、CLIの出力やコマンドの結果。 */
 const CLAUDE_OUTPUT = /<(local-command-stdout|local-command-stderr|bash-stdout|bash-stderr|local-command-caveat)\b/
+/**
+ * CLIやホストが、ユーザーの発言の形で差し込む知らせ（バックグラウンドの作業の結果、別のエージェントからの伝言など）。
+ * isMeta が付かないので、中身で除く。
+ */
+const CLAUDE_INJECTED =
+  /<(task-notification|background-result|teammate-message|conversation-checkpoint|system-update|system-reminder)\b[^>]{0,200}>[\s\S]*?(<\/\1\s*>|$)/gi
+
+/** CLIが自分で差し込んだ行か（promptSource: system、origin がユーザー以外）。 */
+const claudeInjected = (entry: Record<string, unknown>) =>
+  entry.promptSource === "system" ||
+  (isRecord(entry.origin) && typeof entry.origin.kind === "string" && !/^(user|human|prompt)$/i.test(entry.origin.kind))
 
 export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
   const messages: SessionMessage[] = []
@@ -95,6 +106,7 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
     // 要約・挿入・サブエージェント（旧形式）の行は、ユーザーの発言ではない。
     if (entry.isMeta === true || entry.isCompactSummary === true || entry.isSidechain === true) continue
     if (entry.isVisibleInTranscriptOnly === true) continue
+    if (entry.type === "user" && claudeInjected(entry)) continue
     const message = isRecord(entry.message) ? entry.message : undefined
     if (!message) continue
     if (entry.type === "user") {
@@ -135,11 +147,13 @@ function claudeUserText(content: unknown): string | undefined {
             .join("\n")
         : ""
   if (text.trim() === "" || CLAUDE_OUTPUT.test(text) || /^\[Request interrupted by user/.test(text.trim())) return undefined
-  // スラッシュコマンドは、名前と引数だけを残す。
-  return text
+  // スラッシュコマンドは、名前と引数だけを残す。差し込まれた知らせは除く（それだけなら発言なし）。
+  const own = text
+    .replace(CLAUDE_INJECTED, "")
     .replace(/<command-message>[\s\S]*?<\/command-message>/g, "")
     .replace(/<\/?(command-name|command-args|bash-input)>/g, " ")
     .trim()
+  return own === "" ? undefined : own
 }
 
 /** AskUserQuestion への回答を、OpenCodeの質問ツールと同じ形にする。 */

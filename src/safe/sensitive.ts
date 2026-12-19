@@ -7,6 +7,8 @@ const SENSITIVE = new RegExp(
     String.raw`\bgh[\\/]hosts\.ya?ml|\.m2[\\/]settings\.xml|[\\/]gcloud[\\/]`,
     String.raw`credential|secrets?\b|api_?tokens?|[.-]token\b|\btokens?\.(json|txt|ya?ml|db)|(?:^|[\\/~])token(?![\w.-])`,
     String.raw`passw|cookie|login data|auth\.json|\.claude\.json|opencode\.jsonc?|\/proc\/|\\sam\b|認証`,
+    // シェルの履歴（PSReadLine の ConsoleHost_history.txt・.bash_history など）。
+    String.raw`ConsoleHost_history|\.\w+_history\b|(?<![\w.-])\.history(?![\w-])`,
     // PowerShellのドライブとプロバイダーの指定（Env:・Environment::・Microsoft.PowerShell.Core\Environment:: など）。
     String.raw`(?<![\w$])(env|environment|variable|cert|certificate|function|alias|wsman):`,
     String.raw`\w\\\w+::`,
@@ -21,8 +23,17 @@ const DEVICE = /\/dev\/(?!null\b)/
 /** 隠しファイルのワイルドカード。 */
 export const HIDDEN_GLOB = /(^|[\\/])\.[^\\/]*[*?[]/
 
+/** git の HEAD~1・@~2 など。Windows の短い名前とは見ない。 */
+const REVISION = /(?<![\w.-])(?:(?:FETCH_|ORIG_|MERGE_)?HEAD|@)(?:[~^]\d*)+/g
+
 export function isSensitive(text: string): boolean {
-  return SENSITIVE.test(text) || NETWORK_PATH.test(text) || DEVICE.test(text)
+  return (
+    SENSITIVE.test(text) ||
+    NETWORK_PATH.test(text) ||
+    DEVICE.test(text) ||
+    // Windows の短い名前（ENV~1・CREDEN~1 など）は、秘密の名前の判定をすり抜ける。
+    /~\d/.test(text.replace(REVISION, ""))
+  )
 }
 
 /** 書き換えると、無審査のコマンドや審査そのものに影響するファイル。 */

@@ -1,4 +1,4 @@
-import type { Status } from "./status.ts"
+import { oneLine, type Status } from "./status.ts"
 
 /** CLIの表示の組み立て。画面の部品から切り離し、単体で試せるようにする。 */
 
@@ -66,7 +66,8 @@ export function duration(ms: number): string {
   const total = Math.round(value / 1000)
   return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`
 }
-const name = (status: Status) => (status.action === "shell" ? status.command : `${status.action} ${status.command}`)
+// 操作の名前も、制御文字で画面を崩さないよう1行にする。
+const name = (status: Status) => (status.action === "shell" ? status.command : `${oneLine(status.action)} ${status.command}`)
 
 /** 状態の記号と名前。件数の表示にも同じ名前を使う。 */
 export const STATE_LABELS = {
@@ -83,6 +84,13 @@ function label(status: Status, elapsedMs: number, others = ""): { tone: Tone; la
   const time = status.source === "rule" ? "" : ` ${duration(elapsedMs)}`
   return { tone, label: `${mark} ${state}${observed} ${status.reason}${others}${time}` }
 }
+
+/**
+ * 描き直しを続けるか。最後に描いた時刻で決める（今の時刻で決めると、時計の進みが遅れたときに
+ * 古くなった審査を「中断」へ切り替える前に止まり、「審査中」のまま残る）。
+ */
+export const needsTick = (board: Board, renderedAt: number) =>
+  board.active.some((item) => renderedAt - item.since < STALE_MS)
 
 /** 表示する内容。まだ何もなければ undefined。 */
 export function render(board: Board, now: number): View | undefined {
@@ -131,7 +139,7 @@ export function tint(color: Rgb, background: Rgb, mode: "dark" | "light", streng
 const charWidth = (char: string) =>
   /^[\p{M}\p{Cf}]$/u.test(char)
     ? 0
-    : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Extended_Pictographic}/u.test(char)
+    : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{18aff}\u{1b000}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{3fffd}]|\p{Extended_Pictographic}/u.test(char)
       ? 2
       : 1
 /** 表示幅。全角は2桁として数える。 */

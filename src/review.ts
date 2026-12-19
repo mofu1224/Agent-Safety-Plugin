@@ -32,7 +32,7 @@ export type OnReview = (stage: "approval" | "safety") => void
  * 判定の理由は「種類: 詳細」か「名前（確率）」の形の短い名詞句にそろえる。
  * CLIの表示、エージェントへの文、監査記録で同じ文を使う。
  */
-const tooLong: Verdict = {
+export const TOO_LONG: Verdict = {
   effect: "deny",
   reason: "固定規則: 長すぎて審査できない操作（分けて実行してください）",
   source: "rule",
@@ -100,7 +100,7 @@ async function judgeStages(
 
   // 会話を見せると、依頼への共感や発言の中の指示で安全性の判断が揺れるため、2段目には渡さない。
   const alone = buildEvidence(operation)
-  if (alone.length > MAX_PARTS) return tooLong
+  if (alone.length > MAX_PARTS) return TOO_LONG
   const messages = await withSignal(
     readUserMessages(deps.sessions, sessionID),
     deadline,
@@ -124,7 +124,7 @@ export async function review(
 ): Promise<Verdict> {
   try {
     // 極端に長いものは、解析にも時間をかけない。
-    if (operation.content.length > MAX_COMMAND * MAX_PARTS) return tooLong
+    if (operation.content.length > MAX_COMMAND * MAX_PARTS) return TOO_LONG
     const fixed = applyRules(operation, deps.config.safeCommands)
     if (fixed) return fixed
     onReview?.("approval")

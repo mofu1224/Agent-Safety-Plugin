@@ -15,6 +15,20 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "^(?!(AskUserQuestion|ExitPlanMode)$)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/src/hook.ts", "claude"],
+            "timeout": 90,
+            "statusMessage": "安全審査（agent-safety-plugin）"
+          }
+        ]
+      }
     ]
   }
 }

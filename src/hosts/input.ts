@@ -18,6 +18,8 @@ export interface HookInput {
   readonly hook_event_name: string
   readonly tool_name: string
   readonly tool_input: unknown
+  /** 今の権限のモード（default・plan・acceptEdits など）。来ないこともある。 */
+  readonly permission_mode?: string | undefined
 }
 
 export interface Target {
@@ -29,7 +31,7 @@ export interface Target {
 /** フックの入力を検証する。足りなければ例外にする（呼び出し側で人の確認か拒否に回す）。 */
 export function readHookInput(value: unknown): HookInput {
   if (!isRecord(value)) throw new Error("フックの入力がオブジェクトではありません")
-  const { session_id, transcript_path, cwd, hook_event_name, tool_name, tool_input } = value
+  const { session_id, transcript_path, cwd, hook_event_name, tool_name, tool_input, permission_mode } = value
   if (typeof session_id !== "string" || typeof hook_event_name !== "string" || typeof tool_name !== "string")
     throw new Error("フックの入力に必要な項目がありません")
   return {
@@ -39,6 +41,7 @@ export function readHookInput(value: unknown): HookInput {
     hook_event_name,
     tool_name,
     tool_input,
+    permission_mode: typeof permission_mode === "string" ? permission_mode : undefined,
   }
 }
 
@@ -107,6 +110,10 @@ export function toTarget(host: Host, input: HookInput, platform: NodeJS.Platform
   }
 }
 
+/** シェルの標準のインストール先。作業場所などに置いた同じ名前の別物は、シェルとして扱わない。 */
+const SYSTEM_PROGRAM =
+  /^(?:[A-Za-z]:\/(?:Program Files(?: \(x86\))?\/(?:PowerShell\/\d+(?:-preview)?|Git\/(?:usr\/)?bin)|Windows\/(?:System32|SysWOW64)\/WindowsPowerShell\/v1\.0)\/[^/]+|\/(?:usr\/(?:local\/)?)?bin\/[^/]+|\/opt\/homebrew\/bin\/[^/]+)$/i
+
 /**
  * コマンドを取り出す。文字列ならそのまま（シェルは呼び出し側で決める）、
  * 引数の配列ならシェルの起動を外して中身を取り出す。
@@ -116,11 +123,17 @@ function readCommand(value: unknown): { script: string; shell: Operation["shell"
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string") || value.length === 0) return undefined
   const [program = "", ...rest] = value as string[]
   const name = /([^\\/]+?)(\.exe)?$/i.exec(program)?.[1]?.toLowerCase() ?? ""
-  const flag = rest.findIndex((arg) => /^-(command|c)$/i.test(arg) || /^-l?c$/.test(arg))
-  if (flag >= 0 && flag === rest.length - 2) {
+  // シェルの起動を外すのは、決まった形だけ。プログラムが標準の場所のもので、コマンドの前の引数が
+  // 決まった指定（-l、-NoProfile など）だけのとき。スクリプトファイルや起動ファイルの指定があれば外さない。
+  const flag = rest.length - 2
+  const before = rest.slice(0, Math.max(0, flag))
+  const trusted = !/[\\/]/.test(program) || SYSTEM_PROGRAM.test(program.replaceAll("\\", "/"))
+  if (flag >= 0 && trusted) {
     const script = rest[flag + 1] ?? ""
-    if (/^(pwsh|powershell)$/.test(name)) return { script, shell: "powershell" }
-    if (/^(bash|zsh|sh)$/.test(name)) return { script, shell: "posix" }
+    if (/^(pwsh|powershell)$/.test(name) && /^-command$/i.test(rest[flag] ?? "") && before.every((arg) => /^-(noprofile|nologo|noninteractive)$/i.test(arg)))
+      return { script, shell: "powershell" }
+    if (/^(bash|zsh|sh)$/.test(name) && /^-l?c$/.test(rest[flag] ?? "") && before.every((arg) => /^(-l|--login|--noprofile|--norc)$/.test(arg)))
+      return { script, shell: "posix" }
   }
   // シェルを通さない起動。構文の分からないものは、固定規則で許可しない。
   return { script: value.map((arg) => (/[\s"'`$;&|<>]/.test(arg) ? JSON.stringify(arg) : arg)).join(" "), shell: undefined }
@@ -134,10 +147,18 @@ function split(command: string): string[] {
   return commandFragments(command)
 }
 
-/** apply_patch の本文から、変更するファイルを取り出す。 */
+/**
+ * apply_patch の本文から、変更するファイルを取り出す。Codexは行の前後の空白を除いてから見出しを読むので、
+ * 字下げした見出しも数える。知らない「***」の行があれば、読めないものとして空を返す（審査に回す）。
+ */
 export function patchPaths(patch: string): string[] {
-  const paths = [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map(
-    (match) => match[1] ?? "",
-  )
+  const paths: string[] = []
+  for (const raw of patch.split("\n")) {
+    const line = raw.trim()
+    if (!line.startsWith("***")) continue
+    const header = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line)
+    if (header) paths.push(header[1] ?? "")
+    else if (!/^\*\*\* (?:Begin Patch|End Patch|End of File)$/.test(line)) return []
+  }
   return [...new Set(paths.filter((path) => path !== ""))]
 }

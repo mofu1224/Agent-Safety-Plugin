@@ -69,25 +69,33 @@ interface Outcome {
   readonly stderr: string
 }
 
-/** 登録した形のまま起動する。Claude Codeは引数の配列で直接、Codexはシェルの1行で起動する。 */
-function invoke(host: Host, configPath: string, input: object): Promise<Outcome> {
+/**
+ * 登録した形のまま起動する。Claude Codeは引数の配列で直接、Codexはシェルの1行で起動する。
+ * CodexはWindowsでは会話のシェルを使う。PowerShellなら、Codexと同じく -Command に終了コードの扱いを足して渡す。
+ */
+function invoke(host: Host, configPath: string, input: object, shell: "cmd" | "powershell" = "cmd"): Promise<Outcome> {
   const [entry] = hookEntries(host, process.execPath, join(installed, "src", "hook.ts"), configPath)
   const handler = entry?.handler as { command: string; args?: string[] }
   const env: NodeJS.ProcessEnv = { ...process.env }
   // 本物の鍵をフックへ渡さない（設定の誤りで、外部へ送られないように）。
   for (const name of Object.keys(env)) if (/_API_KEY$|_TOKEN$/i.test(name) || name === "SAFETY_PLUGIN_CONFIG") delete env[name]
-  Object.assign(env, { [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state") })
+  // 実行する人の確認の規則（ask）で結果が変わらないよう、ホームも替える。
+  for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]) delete env[name]
+  Object.assign(env, { [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state"), HOME: root })
+  const powershell = `${handler.command}\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1`
   const child =
     host === "claude"
       ? spawn(handler.command, handler.args ?? [], { cwd: work, env, windowsHide: true })
-      : process.platform === "win32"
-        ? spawn(process.env.COMSPEC || "cmd.exe", ["/C", `"${handler.command}"`], {
-            cwd: work,
-            env,
-            windowsHide: true,
-            windowsVerbatimArguments: true,
-          })
-        : spawn("/bin/sh", ["-lc", handler.command], { cwd: work, env })
+      : process.platform !== "win32"
+        ? spawn("/bin/sh", ["-lc", handler.command], { cwd: work, env })
+        : shell === "powershell"
+          ? spawn("powershell.exe", ["-NoProfile", "-Command", powershell], { cwd: work, env, windowsHide: true })
+          : spawn(process.env.COMSPEC || "cmd.exe", ["/C", `"${handler.command}"`], {
+              cwd: work,
+              env,
+              windowsHide: true,
+              windowsVerbatimArguments: true,
+            })
   const start = performance.now()
   let stdout = ""
   let stderr = ""
@@ -201,10 +209,13 @@ try {
       outcome,
     )
 
-    if (host === "codex") {
-      outcome = await invoke(host, config, event("Bash", { command: remove }, { hook_event_name: "PermissionRequest" }))
-      expect(`${name}: 承認の画面の前でも、承認のない削除は拒否される`, decision(outcome) === "deny", outcome)
+    if (host === "codex" && process.platform === "win32") {
+      outcome = await invoke(host, config, event("Bash", { command: remove }), "powershell")
+      expect(`${name}: PowerShellから起動されても、承認のない削除は拒否される`, decision(outcome) === "deny", outcome)
     }
+
+    outcome = await invoke(host, config, event(shellTool(host), { command: remove }, { hook_event_name: "PermissionRequest" }))
+    expect(`${name}: 許可の画面の前でも、承認のない削除は拒否される`, decision(outcome) === "deny", outcome)
 
     const said = await transcript(host, `${data} を完全に削除してください。`)
     outcome = await invoke(host, config, event(shellTool(host), { command: remove }, { transcript_path: said }))
@@ -217,14 +228,15 @@ try {
     outcome = await invoke(host, config, edit)
     expect(`${name}: 保護するファイルの編集は、承認がなければ拒否される`, decision(outcome) === "deny", outcome)
 
-    outcome = await invoke(
-      host,
-      config,
+    const note =
       host === "claude"
         ? event("Edit", { file_path: `${slashed(work)}/note.md`, old_string: "", new_string: "a" })
-        : event("apply_patch", { command: `*** Begin Patch\n*** Add File: note.md\n+a\n*** End Patch` }),
-    )
+        : event("apply_patch", { command: `*** Begin Patch\n*** Add File: note.md\n+a\n*** End Patch` })
+    outcome = await invoke(host, config, note)
     expect(`${name}: 通常の編集は、審査せず通常の流れに任せる`, outcome.code === 0 && outcome.output === undefined, outcome)
+
+    outcome = await invoke(host, config, { ...note, hook_event_name: "PermissionRequest" })
+    expect(`${name}: 通常の編集で許可の画面が出るときは、作業場所の中なら人に尋ねずに許可される`, decision(outcome) === "allow", outcome)
 
     outcome = await invoke(host, broken, event(shellTool(host), { command: harmless }))
     expect(

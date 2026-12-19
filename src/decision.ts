@@ -70,11 +70,15 @@ export async function askModel(
 
 function readAnswers(answers: readonly unknown[], questions: readonly Question[]): Record<string, number> {
   const result: Record<string, number> = {}
+  const seen = new Set<string>()
   for (const answer of answers) {
     if (typeof answer !== "object" || answer === null) continue
     const { type, name, probability } = answer as Record<string, unknown>
-    if (type !== "predicate" || typeof name !== "string" || typeof probability !== "number") continue
-    if (probability >= 0 && probability <= 1) result[name] = probability
+    if (type !== "predicate" || typeof name !== "string") continue
+    // 同じ質問に2つの答えがあれば、どちらが答えか分からないため、失敗とする。
+    if (seen.has(name)) throw new Error(`回答が重複しています: ${name}`)
+    seen.add(name)
+    if (typeof probability === "number" && probability >= 0 && probability <= 1) result[name] = probability
   }
   const missing = questions.filter((question) => !(question.name in result))
   if (missing.length > 0) throw new Error(`回答が欠けています: ${missing.map((item) => item.name).join(", ")}`)

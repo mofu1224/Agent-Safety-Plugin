@@ -1,14 +1,45 @@
-import { CONTENT_READER, FILE_LISTER, NEEDS_PATH, VARIABLE_OUTPUT } from "./cmdlets.ts"
+import { ACCEPTS_DYNAMIC, CONTENT_READER, FILE_LISTER, isVariableOutput, NEEDS_PATH } from "./cmdlets.ts"
 import { isSafeCommand } from "./commands.ts"
-import { isNarrow } from "./files.ts"
+import { isNarrow, reader } from "./files.ts"
 import { parsePosix, type Token } from "./parse.ts"
 import { checkPowerShell, type CommandCheck } from "./powershell.ts"
 import { HIDDEN_GLOB, isProtectedPath, isSensitive } from "./sensitive.ts"
 
 export type Dialect = "powershell" | "posix"
 
-/** 秘密のファイルを含まないと分かる一覧か（ソースコードなどの拡張子で絞っているか）。 */
-const isNarrowList = (args: readonly Token[]) => args.some(({ value, dynamic }) => !dynamic && isNarrow(value))
+/**
+ * 秘密のファイルを含まないと分かる一覧か（ソースコードなどの拡張子で絞っているか）。
+ * ワイルドカードと -Filter・-Include の値がすべて拡張子で絞ったもので、少なくとも1つあるときだけ。
+ * -Exclude は除くだけなので数えない。ワイルドカードのない場所（src・$HOME）は、絞り込みと合わせてよい。
+ */
+const isNarrowList = (args: readonly Token[]): boolean => {
+  let narrow = false
+  let role = ""
+  const accept = (value: string, option: string): boolean => {
+    // -Exclude・-Depth・-Attributes の値は、場所でも絞り込みでもない。
+    if (/^-(ex|dep|at)/i.test(option)) return true
+    if (/[*?[]/.test(value)) {
+      if (!isNarrow(value)) return false
+      narrow = true
+      return true
+    }
+    return !/^-(filt|inc)/i.test(option)
+  }
+  for (const { value, quoted, dynamic } of args) {
+    if (!quoted && !dynamic && value.startsWith("-")) {
+      const colon = value.indexOf(":")
+      if (colon < 0) role = value
+      else if (!accept(value.slice(colon + 1), value.slice(0, colon))) return false
+      else role = ""
+      continue
+    }
+    if (!accept(value, role)) return false
+    role = ""
+  }
+  return narrow
+}
+/** 場所を組み立てるコマンドの引数。ワイルドカードは、拡張子で絞ったものだけ。 */
+const isPlainPath = ({ value, path }: Token) => path && (!/[*?[]/.test(value) || isNarrow(value))
 /** 引用符の中が検索パターンや表示文字列のもの。 */
 const TAKES_PATTERN =
   /^(select-string|rg|grep|egrep|fgrep|findstr|where|where-object|echo|printf|write-output|write-host|jq|sed|git)$/i
@@ -40,16 +71,25 @@ const powershellCheck =
       input && original[0]?.value.toLowerCase() === "sls"
         ? [{ ...original[0], value: "select-string" }, ...original.slice(1)]
         : original
-    if (tokens.some(({ value, quoted, dynamic }) => !quoted && !dynamic && VARIABLE_OUTPUT.test(value)))
-      return undefined
     const [head, ...args] = tokens
     const name = head?.value ?? ""
+    // Windows PowerShell 5.1 では、P で始まる引数のないコマンドレットの -P は -PipelineVariable になる。
+    const cmdlet = ACCEPTS_DYNAMIC.test(name)
+    if (
+      tokens.some(
+        ({ value, quoted, dynamic }) =>
+          !quoted && !dynamic && (isVariableOutput(value) || (cmdlet && /^-p(:|$)/i.test(value))),
+      )
+    )
+      return undefined
     // Windows PowerShell 5.1 では sc は Set-Content の別名。サービスの照会は sc.exe と書いたものだけ。
     if (/^sc$/i.test(name)) return undefined
     if (!checkCommand(tokens, allowed)) return undefined
     if (CONTENT_READER.test(name)) {
       // 中身を読む対象が、秘密のファイルではないと分かるときだけ。
       if (args.some(({ dynamic, path, value }) => dynamic && !path && value !== "{block}")) return undefined
+      // 広いワイルドカードは、どの読み取りでも通さない（検索のパターンを取るものは個別に見る）。
+      if (!/^(select-string|sls|findstr|get-filehash)$/i.test(name) && !reader(args)) return undefined
       // 文字列の入力を読むのは、検索など入力そのものを扱うものだけ。
       // 外部コマンドには、ファイルではなく表示用の文字列が渡る。
       if (
@@ -75,7 +115,7 @@ const powershellCheck =
           args.some(({ value, quoted, dynamic }) => !quoted && !dynamic && /^-Directory$/i.test(value)),
         text: false,
       }
-    if (/^(join-path|resolve-path)$/i.test(name)) return { path: args.every(({ path }) => path), text: false }
+    if (/^(join-path|resolve-path)$/i.test(name)) return { path: args.every(isPlainPath), text: false }
     if (
       /^(where-object|where|sort-object|sort)$/i.test(name) ||
       (/^(select-object|select)$/i.test(name) &&
@@ -87,8 +127,11 @@ const powershellCheck =
         path: false,
         text: !/^(write-output|echo)$/i.test(name) || (args.every(({ dynamic }) => !dynamic) && (!input || input.text)),
       }
-    // 外部コマンドの出力は文字列。
-    return { path: false, text: !/-/.test(name) && !/^(select|group|measure|where|sort|ft|fl|gci)$/i.test(name) }
+    // 外部コマンドの出力は文字列。コマンドレットの別名はオブジェクトを返す。
+    return {
+      path: false,
+      text: !/-/.test(name) && !/^(select|group|measure|where|sort|ft|fl|gci|gi|gps|gsv|gp|gl|gm|gcm|gu|ls|dir)$/i.test(name),
+    }
   }
 
 /** 接続先の端末でも意味が変わらない、読み取りだけを通す。 */

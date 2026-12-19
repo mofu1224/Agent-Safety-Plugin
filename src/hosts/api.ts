@@ -72,12 +72,19 @@ export function directApis(
   }
   const call = async (provider: Provider, path: string, body: unknown, signal: AbortSignal) => {
     // ヘッダーの名前は大文字と小文字を区別しない。設定に書いたものを優先し、同じ名前を2つ送らない。
-    const headers = new Headers({ "content-type": "application/json", ...provider.headers })
-    if (provider.apiKeyEnv) {
-      const key = env[provider.apiKeyEnv]
-      if (!key) throw new Error(`環境変数 ${provider.apiKeyEnv} に鍵がありません`)
-      const [name, value] = provider.api === "anthropic" ? ["x-api-key", key] : ["authorization", `Bearer ${key}`]
-      if (!headers.has(name)) headers.set(name, value)
+    // 不正な値のエラーの文には値（鍵）がそのまま入るので、決まった文にする。
+    let headers: Headers
+    try {
+      headers = new Headers({ "content-type": "application/json", ...provider.headers })
+      if (provider.apiKeyEnv) {
+        const key = env[provider.apiKeyEnv]
+        if (!key) throw new Error(`環境変数 ${provider.apiKeyEnv} に鍵がありません`)
+        const [name, value] = provider.api === "anthropic" ? ["x-api-key", key] : ["authorization", `Bearer ${key}`]
+        if (!headers.has(name)) headers.set(name, value)
+      }
+    } catch (error) {
+      if (error instanceof TypeError) throw new Error("鍵またはヘッダーの値が不正です（改行や使えない文字を含む）")
+      throw error
     }
     if (provider.api === "anthropic" && !headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01")
     const url = `${provider.baseURL.replace(/\/+$/, "")}${path}`

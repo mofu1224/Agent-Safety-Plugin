@@ -7,6 +7,7 @@ import { applyEdits, modify, parse as parseJson, type ParseError } from "jsonc-p
 import { parse as parseToml } from "smol-toml"
 import { TOOL } from "../src/status-server.ts"
 import { isRecord, record, type Json } from "../src/json.ts"
+import { portablePath, windowsShortName, type ShortName } from "./settings.ts"
 
 export interface StatusChange {
   readonly text: string
@@ -20,9 +21,16 @@ export const CODEX_SERVER = "agent-safety-status"
 
 /**
  * Claude Codeの statusLine のコマンド。WindowsではGit Bash（なければPowerShell）で動くので、
- * どちらでも同じ意味になる書き方にする（区切りは /、空白などは一重引用符で囲む）。
+ * どちらでも同じ意味になる書き方にする。Windowsでは引用符を使わず、空白などを含むフォルダは 8.3 形式の短い名前にする
+ * （PATH の node に頼らない）。それ以外では、区切りは /、空白などは一重引用符で囲む。
  */
-export function claudeCommand(node: string, script: string): string {
+export function claudeCommand(
+  node: string,
+  script: string,
+  platform: NodeJS.Platform = process.platform,
+  shortName: ShortName = windowsShortName,
+): string {
+  if (platform === "win32") return `${portablePath(node, shortName)} ${portablePath(script, shortName)} ${MARK}`
   const slashed = (path: string) => path.replaceAll("\\", "/")
   const plain = (path: string) => /^[\w./:@+-]+$/.test(path)
   if (script.includes("'")) throw new Error("配置先のパスに ' があるため、表示を登録できません")
@@ -80,11 +88,14 @@ export function changeCodexStatus(original: string, server: CodexServer | undefi
   let lines = source.split(/\r?\n/)
   const header = `[mcp_servers.${CODEX_SERVER}]`
   const start = lines.findIndex((line) => line.trim() === header)
+  /** 利用者が登録の表に足した項目（enabled・startup_timeout_sec など）。入れ直しても残す。 */
+  let kept: string[] = []
   if (start >= 0) {
     const next = lines.findIndex((line, index) => index > start && /^\s*\[/.test(line))
     let end = next < 0 ? lines.length : next
     // 次の表の前に書かれたコメントは、利用者のものとして残す。
     while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1] ?? "")) end--
+    kept = lines.slice(start + 1, end).filter((line) => /^\s*[\w-]+\s*=/.test(line) && !/^\s*(command|args|env)\s*=/.test(line))
     while (end < lines.length && lines[end]?.trim() === "") end++
     // 登録のときに前へ入れた空行も外す。
     const from = start > 0 && lines[start - 1]?.trim() === "" ? start - 1 : start
@@ -112,13 +123,20 @@ export function changeCodexStatus(original: string, server: CodexServer | undefi
     if (tui < 0) lines.push(...(lines.length > 0 ? [""] : []), "[tui]", provider)
     lines.push("", header, `command = ${value(server.node)}`, `args = [${value(server.script)}]`)
     if (server.stateHome) lines.push(`env = { XDG_STATE_HOME = ${value(server.stateHome)} }`)
-    lines.push("")
+    lines.push(...kept, "")
   }
 
   const text = lines.join(eol)
   const after = read(text)
   if (!isDeepStrictEqual(without(after), without(before)))
     throw new Error("config.toml のほかの設定に影響する形なので、書き換えませんでした。手動で登録してください")
+  // 残した項目が、元と同じ値で読めること（複数行にわたる値などは、ここで止める）。
+  const extras = (config: Json) => {
+    const { command: _command, args: _args, env: _env, ...rest } = record(record(config.mcp_servers)[CODEX_SERVER])
+    return rest
+  }
+  if (server && start >= 0 && !isDeepStrictEqual(extras(after), extras(before)))
+    throw new Error(`config.toml の [mcp_servers.${CODEX_SERVER}] に足した項目を残せない形です。手動で変更してください`)
   const registered = record(record(after.mcp_servers)[CODEX_SERVER]).command
   const chosen = record(record(after.tui).status_line_provider).server
   if (server ? registered !== server.node || chosen !== CODEX_SERVER : registered !== undefined || chosen === CODEX_SERVER)

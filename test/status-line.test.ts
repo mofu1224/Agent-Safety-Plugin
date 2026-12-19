@@ -61,7 +61,7 @@ test("審査中は経過時間を、終わったら結果を出し、会話ご�
   log.write(status(), 1812)
   await log.flush()
   assert.equal((await currentView(path, 9000)).label, "✓ 許可 安全と判断 812ms")
-  assert.match((await currentView(statusPath("codex", "other", env))).label, /まだ審査なし/)
+  assert.equal((await currentView(statusPath("codex", "other", env))).label, "安全審査 まだ審査なし")
   assert.notEqual(path, statusPath("claude", "flow", env))
 })
 
@@ -207,9 +207,13 @@ test("MCPサーバーは、モデルに見せないツールを宣言し、会�
 // ---- 登録 ----
 
 test("Claude Codeの表示は、ほかの設定を残して入れ、外せる。ほかの表示は上書きしない", () => {
-  const command = claudeCommand("C:\\Program Files\\nodejs\\node.exe", "C:\\a b\\src\\statusline.ts")
-  assert.equal(command, "node 'C:/a b/src/statusline.ts' agent-safety-plugin")
-  assert.equal(claudeCommand("/usr/bin/node", "/o/src/statusline.ts"), "/usr/bin/node /o/src/statusline.ts agent-safety-plugin")
+  // Windowsでは引用符を使わず、空白を含むフォルダは短い名前にする（ファイル名は残す）。
+  const short = (path: string) => ({ "C:\\Program Files\\nodejs": "C:\\PROGRA~1\\nodejs", "C:\\a b\\src": "C:\\AB~1\\src" })[path]
+  const command = claudeCommand("C:\\Program Files\\nodejs\\node.exe", "C:\\a b\\src\\statusline.ts", "win32", short)
+  assert.equal(command, "C:/PROGRA~1/nodejs/node.exe C:/AB~1/src/statusline.ts agent-safety-plugin")
+  assert.throws(() => claudeCommand("C:\\a b\\node.exe", "C:\\x.ts", "win32", () => undefined), /短い名前/)
+  assert.equal(claudeCommand("/usr/bin/node", "/o/src/statusline.ts", "linux"), "/usr/bin/node /o/src/statusline.ts agent-safety-plugin")
+  assert.equal(claudeCommand("/usr/bin/node", "/a b/src/statusline.ts", "linux"), "/usr/bin/node '/a b/src/statusline.ts' agent-safety-plugin")
   const before = '{\r\n  // メモ\r\n  "model": "opus"\r\n}\r\n'
   const { text, kept } = changeClaudeStatus(before, command)
   assert.equal(kept, false)
@@ -260,6 +264,17 @@ test("Codexの表示を外しても入れ直しても、利用者のコメント
   // もとからある [tui] の中身は残す。
   const own = '[tui]\ntheme = "dark"\n'
   assert.equal(changeCodexStatus(changeCodexStatus(own, server).text, undefined).text, own)
+})
+
+test("Codexの表示を入れ直しても、利用者が登録の表に足した項目は残す", () => {
+  const server = { node: "node", script: "s.ts" }
+  const added = changeCodexStatus('model = "x"\n', server).text
+  const edited = added.replace(`args = ["s.ts"]`, `args = ["s.ts"]\nenabled = false\nstartup_timeout_sec = 30`)
+  const again = parse(changeCodexStatus(edited, { ...server, script: "n.ts" }).text) as any
+  assert.deepEqual({ ...again.mcp_servers[CODEX_SERVER] }, { command: "node", args: ["n.ts"], enabled: false, startup_timeout_sec: 30 })
+  // 複数行の値のように残せない形なら、書き換えずに止める。
+  const multi = added.replace(`args = ["s.ts"]`, `args = ["s.ts"]\ntools = [\n  "a",\n]`)
+  assert.throws(() => changeCodexStatus(multi, { ...server, script: "n.ts" }), /手動|読めません/)
 })
 
 test("Codexでほかの表示を選んでいるときと、書き換えられない形のときは、触らない", () => {

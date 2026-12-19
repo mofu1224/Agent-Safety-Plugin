@@ -1,6 +1,6 @@
 import { all, any, either, exact, except, isOption, none, options, sub, version, type Check } from "./checks.ts"
 import { ACCEPTS_DYNAMIC, cmdletOptions, forEach, isReadCmdlet, newItem } from "./cmdlets.ts"
-import { find, grep, jq, patternReader, reader, rg, sed, selectString } from "./files.ts"
+import { find, findstr, grep, jq, reader, rg, sed, selectString } from "./files.ts"
 import { gh, git } from "./git.ts"
 import {
   cargo,
@@ -34,9 +34,10 @@ const table: readonly (readonly [string, Check])[] = [
   ["ss", except(/^-[a-zA-Z]*K|^--kill/)],
   ["cat type head tail cut nl od", reader],
   ["grep egrep fgrep", grep],
-  ["findstr", patternReader],
+  ["findstr", findstr],
   ["file", options("bikLh")],
-  ["diff", options("abBcdiNqruswyU", ["brief", "unified", "recursive", "ignore-all-space"])],
+  // フォルダの再帰（-r）や、片方にしかないファイルの中身（-N）は、ホームの下の秘密まで出せる。
+  ["diff", options("abBcdiqsuwyU", ["brief", "unified", "ignore-all-space"])],
   [
     "sort",
     (args) =>
@@ -115,7 +116,7 @@ const table: readonly (readonly [string, Check])[] = [
   ["gh", gh],
   ["git", git],
   ["command", (args) => args.length === 2 && /^-[vV]$/.test(args[0]?.value ?? "")],
-  ["get-content gc convertfrom-markdown test-json", (args) => reader(args) && cmdletOptions(args)],
+  ["get-content gc convertfrom-markdown test-json format-hex", (args) => reader(args) && cmdletOptions(args)],
   ["select-string", (args) => selectString(args) && cmdletOptions(args)],
   ["foreach-object", forEach],
   ["new-item", newItem],
@@ -134,17 +135,22 @@ const COMMANDS = new Map(table.flatMap(([names, check]) => names.split(" ").map(
  */
 const VENV_DIR = String.raw`(?:[^*?[\]\\/]+[\\/])*?[\w.-]*venv[\w.-]*[\\/](?:Scripts|bin)[\\/]`
 const PROJECT_DIR = String.raw`(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/])?(?:${VENV_DIR}|(?:[^*?[\]\\/]+[\\/])*?node_modules[\\/]\.bin[\\/])`
+/** 誰でも書き込める一時フォルダの下は、決まった置き場所の形でも信用しない。 */
+const NOT_TEMP = String.raw`(?![\s\S]*(?:^|[\\/])te?mp[\\/])`
 /** 仮想環境、またはシステムに入れたPython。 */
 const LOCAL_PYTHON = new RegExp(
-  String.raw`^(?:(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/])?${VENV_DIR}|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)bin\/|[A-Za-z]:[\\/](?:Program Files[\\/])?Python\d*[\\/]|[A-Za-z]:[\\/]Users[\\/][^\\/*?[\]]+[\\/]AppData[\\/]Local[\\/]Programs[\\/]Python[\\/]Python\d*[\\/])(python|pytest|ruff)3?(?:\.exe)?$`,
+  String.raw`^${NOT_TEMP}(?:(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/])?${VENV_DIR}|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)bin\/|[A-Za-z]:[\\/](?:Program Files[\\/])?Python\d*[\\/]|[A-Za-z]:[\\/]Users[\\/][^\\/*?[\]]+[\\/]AppData[\\/]Local[\\/]Programs[\\/]Python[\\/]Python\d*[\\/])(python|pytest|ruff)3?(?:\.exe)?$`,
   "i",
 )
 
 const TOOL_NAMES =
   "git|gh|uv|uvx|tsc|eslint|prettier|vitest|gitleaks|tailscale|ffmpeg|ffprobe|adb|nvidia-smi|rg|jq|pyright|mypy|black|isort|opencode|curl|where|whoami|hostname|tasklist|systeminfo|netstat|ipconfig|reg|sc|schtasks|findstr|wsl|powercfg|ls|cat|grep|find|sed|head|tail|wc|stat|file|ps|uname|sw_vers|sysctl|system_profiler|diskutil|launchctl|lsof|du|df|brew|node|cargo|go|dotnet|codesign|plutil|defaults"
-/** 置き場所の分かっている道具。作業場所の中では .cmd・.bat・.ps1 を信用しない。 */
+/**
+ * 置き場所の分かっている道具。作業場所の中では .cmd・.bat・.ps1 を信用しない。
+ * Windows の下は、利用者が書き込めるフォルダ（Temp・Tasks など）があるので System32・SysWOW64 の直下だけ。
+ */
 const TRUSTED_TOOL = new RegExp(
-  String.raw`^(?:(?:[A-Za-z]:[\\/](?:Program Files(?: \(x86\))?|Windows)[\\/](?:[\w .()-]+[\\/])*|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?s?bin\/)(${TOOL_NAMES})(?:\.exe|\.cmd)?|${PROJECT_DIR}(${TOOL_NAMES})(?:\.exe)?)$`,
+  String.raw`^${NOT_TEMP}(?:(?:[A-Za-z]:[\\/](?:Program Files(?: \(x86\))?[\\/](?:[\w .()-]+[\\/])*|Windows[\\/](?:System32|SysWOW64)[\\/])|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?s?bin\/)(${TOOL_NAMES})(?:\.exe|\.cmd)?|${PROJECT_DIR}(${TOOL_NAMES})(?:\.exe)?)$`,
   "i",
 )
 

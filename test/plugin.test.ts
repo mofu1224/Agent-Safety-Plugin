@@ -11,15 +11,20 @@ const QUESTIONS = [...APPROVAL_QUESTIONS, ...SAFETY_QUESTIONS]
 type Hook = (event: any) => Promise<void> | void
 
 let state: string
-const previous = process.env.XDG_STATE_HOME
+/** 実行する人の設定（確認の規則など）と記録を読み書きしないよう、試験の間だけ差し替える。 */
+const ISOLATED = ["XDG_STATE_HOME", "XDG_CONFIG_HOME", "HOME", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"] as const
+const previous = ISOLATED.map((name) => [name, process.env[name]] as const)
 
 before(async () => {
   state = await mkdtemp(join(tmpdir(), "safety-plugin-"))
-  process.env.XDG_STATE_HOME = state
+  for (const name of ISOLATED) delete process.env[name]
+  for (const name of ["XDG_STATE_HOME", "XDG_CONFIG_HOME", "HOME"]) process.env[name] = state
 })
 after(async () => {
-  if (previous === undefined) delete process.env.XDG_STATE_HOME
-  else process.env.XDG_STATE_HOME = previous
+  for (const [name, value] of previous) {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
   await rm(state, { recursive: true, force: true })
 })
 
@@ -82,10 +87,10 @@ async function load(options: unknown, behavior: Options = {}) {
   }
   for (const name of behavior.without ?? []) delete (ctx as Record<string, unknown>)[name]
   const cleanup = await plugin.setup(ctx as never)
-  const evaluate = async (command: string, effect = "allow", action = "shell") => {
+  const evaluate = async (command: string, effect = "allow", action = "shell", agent?: string) => {
     hooks.get("tool.execute.before")?.({ tool: "shell", sessionID: "s", id: "c", input: { command } })
     hooks.get("shell.create.before")?.({ shell: "pwsh", command })
-    const event: any = { sessionID: "s", action, resources: [command], source: { id: "c" }, effect }
+    const event: any = { sessionID: "s", action, resources: [command], source: { id: "c" }, effect, agent }
     await hooks.get("permission.evaluate")?.(event)
     hooks.get("tool.execute.after")?.({ tool: "shell", sessionID: "s", id: "c" })
     return event as { effect: string; message?: string }
@@ -128,6 +133,50 @@ test("表記: エージェントへの文とCLIの表示で同じ理由を使う
   )
   const broken = await load({ model, typo: 1 })
   assert.match((await broken.evaluate("make")).message ?? "", /^安全審査で要確認: 審査失敗: 設定の誤り（未知の設定項目です: typo）$/)
+})
+
+test("既定の確認だけを代行し、明示した確認・拒否と既定の許可を維持する", async () => {
+  const old = process.env.OPENCODE_CONFIG_CONTENT
+  try {
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permissions: [
+      { action: "read", resource: "*.env", effect: "ask" },
+      { action: "shell", resource: "git status *", effect: "ask" },
+    ] })
+    const p = await load({ model, audit: false })
+    assert.equal((await p.evaluate("a.env", "ask", "read")).effect, "ask")
+    assert.equal((await p.evaluate("git status", "ask")).effect, "ask")
+    assert.equal((await p.evaluate("a.txt", "allow", "read")).effect, "allow")
+    assert.equal((await p.evaluate("a.txt", "deny", "read")).effect, "deny")
+    assert.equal(p.calls(), 0)
+    assert.equal((await p.evaluate("a.txt", "ask", "read")).effect, "allow")
+    assert.equal(p.calls(), 2)
+  } finally {
+    if (old === undefined) delete process.env.OPENCODE_CONFIG_CONTENT
+    else process.env.OPENCODE_CONFIG_CONTENT = old
+  }
+})
+
+test("備えの ask は、計画中のエージェントでも審査で決め、対象外の確認だけを人に任せる", async () => {
+  const old = process.env.OPENCODE_CONFIG_CONTENT
+  const permissions = [{ action: "*", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "ask" }]
+  const options = { model, audit: false, managedFallback: ["shell"] }
+  try {
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      plugins: [{ package: "github:mofu1224/Agent-Safety-Plugin", options }],
+      permissions,
+    })
+    const loaded = await load(options)
+    for (const agent of ["build", "plan"]) assert.equal((await loaded.evaluate("git status", "ask", "shell", agent)).effect, "allow", agent)
+    assert.equal(loaded.calls(), 0)
+    assert.equal((await loaded.evaluate("a.txt", "ask", "read", "plan")).effect, "ask")
+    assert.equal(loaded.calls(), 0)
+    // 印の無い ask は、利用者が明示した確認として残す。
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permissions })
+    assert.equal((await loaded.evaluate("git status", "ask", "shell", "build")).effect, "ask")
+  } finally {
+    if (old === undefined) delete process.env.OPENCODE_CONFIG_CONTENT
+    else process.env.OPENCODE_CONFIG_CONTENT = old
+  }
 })
 
 test("強制: askの操作もモデルに任せ、resolveAskをfalseにすると人に確認する", async () => {
