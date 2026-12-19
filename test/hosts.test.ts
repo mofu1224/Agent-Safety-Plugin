@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os"
 import { dirname, join, parse as parsePath } from "node:path"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
-import { changeHooks, commandLine, HOOK_LABEL } from "../scripts/settings.ts"
+import { changeHooks, commandLine, HOOK_LABEL, stableNode } from "../scripts/settings.ts"
 import { handle, type HookOptions } from "../src/hook.ts"
 import { directApis, type DirectApis } from "../src/hosts/api.ts"
 import { patchPaths, readHookInput, toTarget } from "../src/hosts/input.ts"
@@ -555,7 +555,8 @@ test("登録のスクリプトは、CLIの設定ファイルに入れ、入れ�
   assert.equal(settings.hooks.Stop.length, 1)
   assert.equal(settings.hooks.PreToolUse.length, 1)
   const handler = settings.hooks.PreToolUse[0].hooks[0]
-  assert.equal(handler.command, process.execPath)
+  // Homebrewの node で試験を動かすと、版ごとの場所ではなくリンクで登録される。
+  assert.equal(handler.command, stableNode(process.execPath))
   assert.equal(handler.onFailure, "block")
   assert.deepEqual(handler.args.slice(1), ["claude", "--config", join(dir, "c.json")])
   assert.equal(settings.hooks.PermissionRequest.length, 1)

@@ -1,7 +1,7 @@
 {
   "name": "agent-safety-plugin",
   "displayName": "Safety Review",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "コマンドの実行前に、選んだモデルで安全性を審査する",
   "author": { "name": "mofu1224" },
   "repository": "https://github.com/mofu1224/Agent-Safety-Plugin",

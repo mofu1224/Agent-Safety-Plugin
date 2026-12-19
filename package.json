@@ -1,6 +1,6 @@
 {
   "name": "agent-safety-plugin",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "description": "OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグイン",
   "license": "MIT",
