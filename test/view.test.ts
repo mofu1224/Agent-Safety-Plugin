@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { isStatus, oneLine, type Status } from "../src/status.ts"
-import { duration, EMPTY, fit, MAX_BOARDS, record, render, STALE_MS, tint, update, type Board } from "../src/view.ts"
+import { duration, EMPTY, fit, MAX_BOARDS, updateBoards, render, STALE_MS, tint, update, type Board } from "../src/view.ts"
 
 const status = (value: Partial<Status>): Status => ({
   id: "1",
@@ -71,10 +71,16 @@ test("表示: 並行する審査を数え、終わったものだけ外す", () 
   assert.equal(render(board, 400)?.summary, "許可1 拒否1 要確認0")
 })
 
-test("表示: 終了の知らせが来ない審査は残さない", () => {
+test("表示: 終了の知らせが来ない審査は、審査中のまま残さず、中断したと示す", () => {
   const board = update(EMPTY, status({}), 0)
-  assert.equal(render(board, STALE_MS), undefined)
+  const lost = render(board, STALE_MS)
+  assert.equal(lost?.tone, "warning")
+  assert.match(lost?.label ?? "", /^\? 中断/)
+  assert.equal(lost?.summary, "許可0 拒否0 要確認0")
   assert.equal(update(board, status({ id: "2" }), STALE_MS).active.length, 1)
+  // 後から結果が届いた審査があれば、そちらを出す。
+  const later = update(board, status({ id: "3", state: "allow", source: "model" }), 1000)
+  assert.match(render(later, STALE_MS + 1)?.label ?? "", /^✓ 許可/)
 })
 
 test("表示: 時間は長さに応じて ms・s・m で出す", () => {
@@ -98,12 +104,12 @@ test("表示: 形の合わない知らせを受け付けない", () => {
 
 test("表示: 覚えておく会話の数を限り、最も古く更新された会話から忘れる", () => {
   let boards: Readonly<Record<string, Board>> = {}
-  for (let index = 0; index <= MAX_BOARDS; index++) boards = record(boards, `s${index}`, status({ id: `${index}` }), 0)
+  for (let index = 0; index <= MAX_BOARDS; index++) boards = updateBoards(boards, `s${index}`, status({ id: `${index}` }), 0)
   assert.equal(Object.keys(boards).length, MAX_BOARDS)
   assert.ok(!("s0" in boards) && "s1" in boards)
   // 更新した会話は新しい側へ移り、忘れられない。
-  boards = record(boards, "s1", status({ id: "x" }), 0)
-  boards = record(boards, "new", status({ id: "y" }), 0)
+  boards = updateBoards(boards, "s1", status({ id: "x" }), 0)
+  boards = updateBoards(boards, "new", status({ id: "y" }), 0)
   assert.ok("s1" in boards && !("s2" in boards))
 })
 

@@ -1,4 +1,5 @@
 import type { ModelRef } from "./decision.ts"
+import { isRecord } from "./json.ts"
 
 /** 確率のしきい値。モデルごとに較正して上書きする。 */
 export interface Thresholds {
@@ -28,7 +29,7 @@ export interface Config {
   readonly safeCommands: readonly string[]
   /** 危険で承認のない操作をどうするか。ask にすると人に確認する。 */
   readonly onRisk: "deny" | "ask"
-  /** 権限設定が ask の操作も、人に確認せずモデルに判断させるか。 */
+  /** CLIの既定で確認になる操作を、人の代わりに審査するか。利用者が明示した確認は、どちらでも残す。 */
   readonly resolveAsk: boolean
   readonly audit: boolean
   /** 監査記録に秘匿済みのコマンドを残すか。 */
@@ -57,6 +58,8 @@ export const DEFAULT_ACTIONS: readonly string[] = [
   "unityMCP_batch_execute",
   "davinci-resolve_script_plugin",
   "davinci-resolve_fuse_plugin",
+  // Blenderの中でPython（os や subprocess も使える）を実行する。
+  "blender-mcp_execute_blender_code",
   // サーバー名によらず、シェルやコードを実行すると分かる名前のMCPツール。
   "*_shell",
   "*_bash",
@@ -73,7 +76,13 @@ export const DEFAULT_ACTIONS: readonly string[] = [
   "*_run_script",
   "*_execute_script",
   "*_execute_code",
+  "*_execute_*_code",
   "*_run_code",
+  "*_run_python*",
+  "*_execute_python*",
+  "*_eval",
+  "*_evaluate",
+  "*_repl",
 ]
 
 /** プラグインを読み込めないときに備え、基本設定を ask にしておく操作。 */
@@ -91,12 +100,10 @@ const KEYS = new Set([
   "onRisk",
   "safeCommands",
   "resolveAsk",
+  "managedFallback",
   "audit",
   "auditCommands",
 ])
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** 設定を検証する。例外は投げない（読込に失敗すると無審査になるため）。 */
 export function parseConfig(options: unknown): ConfigResult {
@@ -137,8 +144,11 @@ export function parseConfig(options: unknown): ConfigResult {
     return fail("actions は空でない文字列の配列です")
 
   if (!isRecord(thresholds)) return fail("thresholds がオブジェクトではありません")
+  if (options.managedFallback !== undefined &&
+      (!Array.isArray(options.managedFallback) || !options.managedFallback.every((item) => typeof item === "string" && item !== "")))
+    return fail("managedFallback は空でない文字列の配列です")
   for (const [key, value] of Object.entries(thresholds)) {
-    if (!(key in DEFAULT_THRESHOLDS)) return fail(`未知のしきい値です: ${key}`)
+    if (!Object.hasOwn(DEFAULT_THRESHOLDS, key)) return fail(`未知のしきい値です: ${key}`)
     if (typeof value !== "number" || !(value > 0 && value <= 1))
       return fail(`しきい値 ${key} は 0 より大きく 1 以下です`)
   }

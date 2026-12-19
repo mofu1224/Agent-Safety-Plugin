@@ -51,8 +51,12 @@ export const npm: Check = either(
     },
   }),
 )
+/**
+ * 設定・プラグインを読み込むもの、ファイルやフォルダへ書き出すもの。
+ * 長いオプションは名前で、短いオプションは決まった形だけを通す（`-cx` は `-c x` と同じ意味になる）。
+ */
 const pytestArgs = except(
-  /^(--basetemp(?!=(\.[\\/])?\.cache[\\/][\w-]+$)|-p$|-p\w|-c$|--rootdir|--confcutdir|-o$|--override|--pastebin|--junit|--html|--report-log|--pdb|--debug)/,
+  /^(--basetemp(?!=(\.[\\/])?\.cache[\\/][\w-]+$)|--rootdir|--confcutdir|--override|--pastebin|--junit|--html|--report-log|--result-log|--pdb|--debug|--log-file|--config-file|--inifile|--cov-config|--cov-report=.*:|--[\w-]*(file|dir|output|path|xml|json|save|storage|plugin)|-(?!-|[qvxslh]+$|[kmnWr]$|r[a-zA-Z]+$|n(\d+|auto)$|\d+$))/,
 )
 /** `-p no:…` はプラグインを外すだけ。 */
 export const pytest: Check = (args) =>
@@ -62,21 +66,36 @@ export const pytest: Check = (args) =>
         !(value === "-p" && /^no:\w+$/.test(args[index + 1]?.value ?? "")) &&
         !(args[index - 1]?.value === "-p" && /^no:\w+$/.test(value)),
     ),
-  )
+  ) &&
+  // 「--cov-report xml:場所」のような、別の引数での書き出し先。
+  args.every(({ value }, index) => !(args[index - 1]?.value === "--cov-report" && value.includes(":")))
 export const tsc: Check = either(
   version,
   (args) =>
     args.some(({ value }) => /^--noEmit$/i.test(value)) &&
     all(/^(--noEmit|-p|--project|--pretty|false|true|--skipLibCheck|--strict|[\w./\\-]+\.(json|ts|tsx))$/i)(args),
 )
-export const eslint = except(
-  /^(-c$|--config|--rulesdir|--resolve-plugins|--plugin|--parser|-o$|--output|-f$|--format$|--cache-l|--ext-config|--stdin)/,
+/** ESLintに組み込みの整形。名前やパスで外部のモジュールを読み込ませない。 */
+const ESLINT_FORMATS =
+  /^(stylish|json|json-with-metadata|html|compact|unix|tap|junit|checkstyle|visualstudio|jslint-xml)$/
+const eslintArgs = except(
+  /^(--config|--rulesdir|--resolve-plugins|--plugin|--parser|--output|--format|--cache-l|--ext-config|--stdin|--inspect-config|--flag|--init|--mcp|-(?!-|[hv]$))/,
 )
+export const eslint: Check = (args) =>
+  eslintArgs(
+    args.filter(
+      ({ value }, index) =>
+        !(/^(-f|--format)$/.test(value) && ESLINT_FORMATS.test(args[index + 1]?.value ?? "")) &&
+        !(/^(-f|--format)$/.test(args[index - 1]?.value ?? "") && ESLINT_FORMATS.test(value)) &&
+        !(value.startsWith("--format=") && ESLINT_FORMATS.test(value.slice("--format=".length))),
+    ),
+  )
 // 整形は、内容の意味を変えない。
 export const ruff = either(
   version,
   sub({
-    check: except(/^(--config|-o$|--output-file|--cache-dir|--watch|--unsafe|--add-noqa)/),
+    // -o は値を続けた形（-o/tmp/x・-o=x）や束ねた形でも書き出す。
+    check: except(/^(--config|-[a-zA-Z]*o|--output-file|--cache-dir|--watch|--unsafe|--add-noqa)/),
     format: except(/^--(config|cache-dir|stdin)/),
     version: none,
     rule: any,
@@ -87,7 +106,7 @@ export const prettier: Check = either(
   version,
   (args) =>
     args.some(({ value }) => /^(--check|-c|--list-different|-l|--write|-w)$/.test(value)) &&
-    except(/^(--config|--plugin|--ignore-path)/)(args),
+    except(/^(--config|--plugin|--ignore-path|--cache-l)/)(args),
 )
 export const npx: Check = ([first, ...rest]) => {
   if (first && /^(--yes|-y)$/.test(first.value)) {
@@ -136,13 +155,8 @@ export const python: Check = either(version, (args) => {
     )
   )
     return tool(rest.slice(2))
-  if (
-    /^[a-z_]\w*(\.\w+)*$/.test(rest[1]?.value ?? "") &&
-    !/install|delete|remove|deploy|publish|clean|http/i.test(rest[1]?.value ?? "") &&
-    rest.length >= 3 &&
-    all(/^(--help|--version|status|doctor|--json)$/)(rest.slice(2))
-  )
-    return true
+  // `-m` は作業場所の同名のモジュールを先に読むため、名前の分からないモジュールは
+  // `--help` だけでも任意のコードを実行しうる。決まったモジュールだけを通す。
   return sub({
     pytest,
     ruff,
@@ -168,17 +182,20 @@ export const python: Check = either(version, (args) => {
     coverage: sub({ report: all(/^(-m|--skip-covered|--sort=\w+)$/) }),
   })(rest.slice(1))
 })
+/** `node --test` に渡すテストのファイル。オプションやURL（data: など）は含めない。 */
+const TEST_FILE =
+  /^(?!-)(?:[A-Za-z]:(?=[\\/]))?(?!.*:)(?:(.*[\\/])?tests?[\\/].*|(.*[\\/])?test[_-][\w.*-]+\.[cm]?[jt]s|.*\.(test|spec)\.\w+)$/
 export const node: Check = either(
   version,
   (args) => args[0]?.value === "--check" && args.length === 2 && !isOption(args[1]?.value ?? "-"),
   (args) =>
     args[0]?.value === "--test" &&
-    args.every(
-      ({ value }, index) =>
-        args[index - 1]?.value === "--test-name-pattern" ||
-        /^(--test|--test-reporter=(spec|dot|tap)|--test-name-pattern(=.*)?|--test-timeout=\d+|--test-concurrency=\d+|(?!-)(.*[\\/])?tests?[\\/].*|(.*[\\/])?test[_-][\w.*-]+\.[cm]?[jt]s|.*\.(test|spec)\.\w+)$/.test(
-          value,
-        ),
+    args.every(({ value }, index) =>
+      args[index - 1]?.value === "--test-name-pattern"
+        ? !isOption(value)
+        : /^(--test|--test-reporter=(spec|dot|tap)|--test-name-pattern(=.*)?|--test-timeout=\d+|--test-concurrency=\d+)$/.test(
+            value,
+          ) || TEST_FILE.test(value),
     ),
 )
 export const cargo = either(
@@ -201,10 +218,13 @@ export const go = either(
   version,
   sub({
     version: none,
-    list: except(/^-(exec|toolexec|overlay|mod)/),
-    test: except(/^-{1,2}(exec|toolexec|o$|overlay|modfile|c$|.*profile|trace|outputdir)/),
-    build: (args) => except(/^-{1,2}(exec|toolexec|o$|o=|overlay|modfile)/)(args),
-    vet: except(/^-{1,2}(vettool|toolexec|overlay)/),
+    // go のフラグは - と -- のどちらでもよい。-ldflags の -extld はリンカーとして実行される。
+    list: except(/^-{1,2}(exec|toolexec|overlay|mod|ldflags)/),
+    test: except(
+      /^-{1,2}(test\.)?(exec|toolexec|o$|o=|overlay|modfile|c$|c=|.*profile|trace|outputdir|ldflags|gccgoflags)/,
+    ),
+    build: (args) => except(/^-{1,2}(exec|toolexec|o$|o=|overlay|modfile|ldflags|gccgoflags)/)(args),
+    vet: except(/^-{1,2}(vettool|toolexec|overlay|ldflags)/),
     env: all(/^[A-Z]+$/),
     fmt: all(/^[\w./]+$/),
     doc: any,

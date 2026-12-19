@@ -7,6 +7,8 @@ import { open, readdir, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { SessionMessage, SessionReader } from "../context.ts"
 import type { Host } from "./input.ts"
+import { stripNotices } from "../injected.ts"
+import { isRecord } from "../json.ts"
 
 /** 末尾から読む量。直近の発言（最大10件）を拾うのに足りる量。 */
 const TAIL_BYTES = 4 * 1024 * 1024
@@ -14,9 +16,6 @@ const TAIL_BYTES = 4 * 1024 * 1024
 const HEAD_BYTES = 1024 * 1024
 /** サブエージェントから親をたどる上限。 */
 const MAX_DEPTH = 8
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** 会話記録を読む SessionReader。親子はファイルの中でたどるため、get は親を返さない。 */
 export function transcriptReader(host: Host, path: string | null): SessionReader {
@@ -58,7 +57,11 @@ async function readFirstLine(path: string): Promise<unknown> {
     const { bytesRead } = await file.read(buffer, 0, HEAD_BYTES, 0)
     const text = buffer.subarray(0, bytesRead).toString("utf8")
     const end = text.indexOf("\n")
-    return end < 0 ? undefined : parse([text.slice(0, end)])[0]
+    // 先頭の行を読み切れないと、サブエージェントかどうか分からない。親の依頼文を人の発言と取り違えないよう、失敗にする。
+    // 空の記録には発言も無いので、承認は得られない。
+    if (bytesRead === 0) return undefined
+    if (end < 0) throw new Error("会話記録の先頭を読めません")
+    return parse([text.slice(0, end)])[0]
   } finally {
     await file.close()
   }
@@ -80,8 +83,15 @@ function parse(lines: readonly string[]): unknown[] {
 /** ユーザーが書いていない、CLIの出力やコマンドの結果。 */
 const CLAUDE_OUTPUT = /<(local-command-stdout|local-command-stderr|bash-stdout|bash-stderr|local-command-caveat)\b/
 
+/** CLIが自分で差し込んだ行か（promptSource: system、origin がユーザー以外）。 */
+const claudeInjected = (entry: Record<string, unknown>) =>
+  entry.promptSource === "system" ||
+  (isRecord(entry.origin) && typeof entry.origin.kind === "string" && !/^(user|human|prompt)$/i.test(entry.origin.kind))
+
 export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
   const messages: SessionMessage[] = []
+  // 質問への回答として読むのは、AskUserQuestion の呼び出しへの結果だけ（ほかのツールの出力を回答と取り違えない）。
+  const asked = new Set<string>()
   for (const entry of entries) {
     if (!isRecord(entry)) continue
     if (entry.type === "system" && entry.subtype === "compact_boundary") {
@@ -91,10 +101,16 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
     // 要約・挿入・サブエージェント（旧形式）の行は、ユーザーの発言ではない。
     if (entry.isMeta === true || entry.isCompactSummary === true || entry.isSidechain === true) continue
     if (entry.isVisibleInTranscriptOnly === true) continue
+    if (entry.type === "user" && claudeInjected(entry)) continue
     const message = isRecord(entry.message) ? entry.message : undefined
     if (!message) continue
     if (entry.type === "user") {
-      const answers = claudeAnswers(entry.toolUseResult)
+      const results = Array.isArray(message.content)
+        ? message.content.flatMap((part: unknown) =>
+            isRecord(part) && part.type === "tool_result" && typeof part.tool_use_id === "string" ? [part.tool_use_id] : [],
+          )
+        : []
+      const answers = results.length > 0 && results.every((id) => asked.has(id)) ? claudeAnswers(entry.toolUseResult) : undefined
       if (answers) {
         messages.push(answers)
         continue
@@ -102,6 +118,9 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
       const text = claudeUserText(message.content)
       if (text !== undefined) messages.push({ type: "user", text })
     } else if (entry.type === "assistant" && Array.isArray(message.content)) {
+      for (const part of message.content)
+        if (isRecord(part) && part.type === "tool_use" && part.name === "AskUserQuestion" && typeof part.id === "string")
+          asked.add(part.id)
       const content = message.content.flatMap((part: unknown) =>
         isRecord(part) && part.type === "text" && typeof part.text === "string" ? [{ type: "text", text: part.text }] : [],
       )
@@ -114,7 +133,7 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
 function claudeUserText(content: unknown): string | undefined {
   // ツールの結果は、ユーザーの発言ではない。
   if (Array.isArray(content) && content.some((part) => isRecord(part) && part.type === "tool_result")) return undefined
-  const text =
+  let text =
     typeof content === "string"
       ? content
       : Array.isArray(content)
@@ -122,12 +141,15 @@ function claudeUserText(content: unknown): string | undefined {
             .flatMap((part: unknown) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []))
             .join("\n")
         : ""
-  if (text.trim() === "" || CLAUDE_OUTPUT.test(text) || /^\[Request interrupted by user/.test(text.trim())) return undefined
+  // CLIやホストが差し込む知らせ（バックグラウンドの作業の結果など）は、isMeta が付かないので中身で除く。
+  text = stripNotices(text)
+  if (text === "" || CLAUDE_OUTPUT.test(text) || /^\[Request interrupted by user/.test(text.trim())) return undefined
   // スラッシュコマンドは、名前と引数だけを残す。
-  return text
+  const own = text
     .replace(/<command-message>[\s\S]*?<\/command-message>/g, "")
     .replace(/<\/?(command-name|command-args|bash-input)>/g, " ")
     .trim()
+  return own === "" ? undefined : own
 }
 
 /** AskUserQuestion への回答を、OpenCodeの質問ツールと同じ形にする。 */

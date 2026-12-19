@@ -323,7 +323,8 @@ class Parser {
     if (assignment) {
       const name = assignment[1] as string
       const start = this.#i
-      const info = this.#statement()
+      // 「$a=$a=…」の連鎖も、入れ子の深さに数える。
+      const info = this.#nested(() => this.#statement())
       const fixed = this.#fixed(this.#text.slice(start, this.#i).trim())
       if (PREFERENCE.test(name)) {
         if (!/^\s*('\w+'|"\w+"|\$true|\$false)\s*$/i.test(this.#text.slice(start, this.#i))) fail()
@@ -389,15 +390,18 @@ class Parser {
 
   #pipeline(): Info {
     let info = this.#element(undefined)
+    // 「a && b && …」は再帰せずに続けて読む（長い連鎖でスタックをあふれさせない）。
+    let chained = false
     for (;;) {
       this.#space()
       if (/^(\|\||&&)/.test(this.#rest)) {
         this.#i += 2
         this.#space(true)
-        this.#pipeline()
-        return UNKNOWN
+        info = this.#element(undefined)
+        chained = true
+        continue
       }
-      if (this.#char !== "|") return info
+      if (this.#char !== "|") return chained ? UNKNOWN : info
       this.#i++
       this.#space(true)
       info = this.#element(info)
@@ -425,6 +429,8 @@ class Parser {
   #expression(): Info {
     const operands: Info[] = []
     let onlyComma = true
+    /** 最初の演算子がコンマ（左が配列になる）。 */
+    let commaFirst = false
     for (;;) {
       this.#space()
       let unary = false
@@ -436,6 +442,7 @@ class Parser {
       operands.push(unary ? UNKNOWN : operand)
       this.#space()
       if (this.#char === ",") {
+        if (operands.length === 1) commaFirst = true
         this.#i++
         this.#space(true)
         continue
@@ -445,10 +452,12 @@ class Parser {
       this.#space(true)
     }
     if (operands.length === 1) return operands[0] as Info
-    if (onlyComma)
-      return { path: operands.every((item) => item.path), text: operands.every((item) => item.text), str: false }
-    const strings = operands.some((item) => item.str)
-    return { path: false, text: strings, str: strings && operands.every((item) => item.str) }
+    const texts = operands.every((item) => item.text)
+    if (onlyComma) return { path: operands.every((item) => item.path), text: texts, str: false }
+    // 左が1つの文字列なら、結果は文字列（か真偽値）になる。左が配列なら、FileInfoなどの要素が残る
+    // （「@(Get-Item a) + ''」の .Replace はファイルを上書きする）。
+    const text = texts || (operands[0]?.str === true && !commaFirst)
+    return { path: false, text, str: text && operands.every((item) => item.str) }
   }
 
   #operand(): Info {
@@ -617,7 +626,8 @@ class Parser {
     this.#space()
     if (!/^['"$(@[\d-]/.test(this.#rest) || /^-[a-z]/i.test(this.#rest)) return UNKNOWN
     while (this.#take(/^-(?=\d)/));
-    const info = this.#operand()
+    // 「[int][int]…」の連鎖も、入れ子の深さに数える。
+    const info = this.#nested(() => this.#operand())
     return /^(System\.)?string$/i.test(name)
       ? { path: false, text: true, str: true }
       : { ...info, path: false, str: false }
@@ -674,9 +684,16 @@ class Parser {
       return { ...staticToken(value), quoted: true }
     }
     if (this.#char === '"') {
+      const start = this.#i
       const { value, dynamic, info } = this.#double()
-      // 場所は変数でも、道具の名前は固定のもの。
-      if (dynamic && (!info.path || !/^\u0001[\\/][^\u0001]*[\\/][\w-]+(\.exe)?$/.test(value))) return fail()
+      // 場所は作業場所の変数でも、道具の名前は固定のもの（$env:TEMP などの下の仮想環境は信用しない）。
+      if (
+        dynamic &&
+        (!info.path ||
+          !/^\u0001[\\/][^\u0001]*[\\/][\w-]+(\.exe)?$/.test(value) ||
+          !/^"\$(PWD|PSScriptRoot)[\\/]/i.test(this.#text.slice(start, this.#i)))
+      )
+        return fail()
       return { ...staticToken(value.replaceAll("\u0001", "v")), quoted: true }
     }
     return this.#argument()
@@ -721,6 +738,7 @@ class Parser {
   /** 引数モードの1つの引数。 */
   #argument(): Token {
     const char = this.#char
+    const begin = this.#i
     let token: Token
     if (char === "'") {
       const value = this.#single()
@@ -752,7 +770,7 @@ class Parser {
       token = { ...staticToken(value), glob: /^[*?[]/.test(match) }
     }
     if (!/^([\s;|),}]|$)/.test(this.#char)) fail()
-    return token
+    return { ...token, raw: this.#text.slice(begin, this.#i) }
   }
 }
 
@@ -771,7 +789,8 @@ export function checkPowerShell(text: string, check: CommandCheck): boolean {
     try {
       parser.script()
     } catch (error) {
-      if (error instanceof Unsupported) return false
+      // 深すぎる入れ子でスタックがあふれたときも、解析できないものとして扱う。
+      if (error instanceof Unsupported || error instanceof RangeError) return false
       throw error
     }
     if (parser.commands === 0 && source.trim().replace(/;/g, "") === "") return false
@@ -783,4 +802,17 @@ export function checkPowerShell(text: string, check: CommandCheck): boolean {
     denied = violations
   }
   return false
+}
+
+/**
+ * 構文として読めるときだけ、含まれるコマンドをすべて返す（ブロックや $() の中も含む）。
+ * 安全かどうかは見ない。禁止の判定で、引用の中の文字列をコマンドと取り違えないために使う。
+ */
+export function powerShellCommands(text: string): Token[][] | undefined {
+  const commands: Token[][] = []
+  const parsed = checkPowerShell(text, (tokens) => {
+    commands.push([...tokens])
+    return { path: true, text: true }
+  })
+  return parsed ? commands : undefined
 }

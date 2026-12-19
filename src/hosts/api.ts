@@ -4,6 +4,7 @@
  */
 import type { DecisionApi, ModelRef } from "../decision.ts"
 import type { TextApi } from "../text.ts"
+import { isRecord } from "../json.ts"
 
 /**
  * APIの形式。
@@ -70,14 +71,22 @@ export function directApis(
     return provider
   }
   const call = async (provider: Provider, path: string, body: unknown, signal: AbortSignal) => {
-    const headers: Record<string, string> = { "content-type": "application/json", ...provider.headers }
-    if (provider.apiKeyEnv) {
-      const key = env[provider.apiKeyEnv]
-      if (!key) throw new Error(`環境変数 ${provider.apiKeyEnv} に鍵がありません`)
-      if (provider.api === "anthropic") headers["x-api-key"] = key
-      else headers.authorization = `Bearer ${key}`
+    // ヘッダーの名前は大文字と小文字を区別しない。設定に書いたものを優先し、同じ名前を2つ送らない。
+    // 不正な値のエラーの文には値（鍵）がそのまま入るので、決まった文にする。
+    let headers: Headers
+    try {
+      headers = new Headers({ "content-type": "application/json", ...provider.headers })
+      if (provider.apiKeyEnv) {
+        const key = env[provider.apiKeyEnv]
+        if (!key) throw new Error(`環境変数 ${provider.apiKeyEnv} に鍵がありません`)
+        const [name, value] = provider.api === "anthropic" ? ["x-api-key", key] : ["authorization", `Bearer ${key}`]
+        if (!headers.has(name)) headers.set(name, value)
+      }
+    } catch (error) {
+      if (error instanceof TypeError) throw new Error("鍵またはヘッダーの値が不正です（改行や使えない文字を含む）")
+      throw error
     }
-    if (provider.api === "anthropic") headers["anthropic-version"] ??= "2023-06-01"
+    if (provider.api === "anthropic" && !headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01")
     const url = `${provider.baseURL.replace(/\/+$/, "")}${path}`
     const response = await fetcher(url, { method: "POST", headers, body: JSON.stringify(body), signal })
     const text = await response.text()
@@ -128,7 +137,7 @@ export function directApis(
         signal,
       )
       const content = isRecord(data) && Array.isArray(data.content) ? data.content : []
-      return { text: content.map((part) => (isRecord(part) && part.type === "text" ? String(part.text) : "")).join("") }
+      return { text: content.map((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "")).join("") }
     }
     const effort =
       model.variant === undefined
@@ -178,5 +187,3 @@ function failure(status: number, retryAfter: string | null, body: string): ApiEr
   return new ApiError(`APIの呼び出しに失敗しました（${status}: ${message || "本文なし"}）`, status, retryAfterMs, tag)
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)

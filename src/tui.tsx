@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { BoxRenderable } from "@opentui/core"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { isStatus, STATUS_RPC } from "./status.ts"
-import { EMPTY, fit, GRAY_STRENGTH, record, render, tint, type Board, type Tone, type View } from "./view.ts"
+import { EMPTY, fit, GRAY_STRENGTH, needsTick, render, tint, updateBoards, type Board, type Tone, type View } from "./view.ts"
 
 const TICK_MS = 100
 
@@ -27,7 +27,7 @@ const plugin: Plugin.Definition = {
         const status: unknown = event.data
         if (!isStatus(status)) return
         // サブエージェントの審査も、元の会話に出す。
-        setBoards((all) => record(all, rootOf(status.sessionID), status, Date.now()))
+        setBoards((all) => updateBoards(all, rootOf(status.sessionID), status, Date.now()))
       })
     } catch (error) {
       console.error(`[agent-safety-plugin] 審査の表示を使えません: ${String(error)}`)
@@ -146,8 +146,10 @@ const plugin: Plugin.Definition = {
           const [now, setNow] = createSignal(Date.now())
           const board = () => (input.sessionID ? (boards()[rootOf(input.sessionID)] ?? EMPTY) : EMPTY)
           onMount(() => {
+            // 終了の知らせが来ずに古くなった審査のために、描き直し続けない。
+            // 最後に描いた時刻で決め、時計が飛んでも「中断」へ切り替えてから止める。
             const timer = setInterval(() => {
-              if (board().active.length > 0) setNow(Date.now())
+              if (needsTick(board(), now())) setNow(Date.now())
             }, TICK_MS)
             onCleanup(() => clearInterval(timer))
           })

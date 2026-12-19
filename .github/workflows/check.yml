@@ -5,6 +5,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# 同じブランチ・同じPRで新しく走らせたら、古い実行は止める。
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     strategy:
@@ -26,7 +30,8 @@ jobs:
       # Claude Code・Codex CLIのフックを、登録する形のまま起動する。審査は代役で、鍵は使わない。
       - run: npm run smoke:hooks -- --offline
       # 実物のOpenCodeで動かす。審査は代役で、鍵は使わない。
-      - run: npm install --global @opencode/cli@2.4.3
+      # 開発用の依存（@opencode/plugin）と同じ版。実行ファイルは postinstall で置かれる。
+      - run: npm install --global @opencode/cli@2.6.4
       - name: smoke
         shell: bash
         run: |

@@ -4,6 +4,7 @@
  */
 import { all, any, either, exact, except, none, options, sub, texts, version, words, type Check } from "./checks.ts"
 import { curl, localHost, webRequest } from "./network.ts"
+import type { Token } from "./parse.ts"
 import { gradle } from "./scripts.ts"
 
 /** 決まった語で始まり、残りは記号を含まない引数。 */
@@ -20,6 +21,14 @@ const starts =
     })
   }
 
+/**
+ * 接続先・認証情報・設定ファイルを差し替えるオプション（kubectl・helm）。
+ * 固定の接続先への読み取りでも、別の相手に認証情報を送ったり、書き出したりできる。
+ */
+const noKubeOverride = except(
+  /^(-s|--server|--kubeconfig|--token|--kube-|--context|--cluster|--user|--username|--password|--as(=|$|-)|--certificate-authority|--client-|--insecure-skip-tls-verify|--tls-server-name|--profile|--cache-dir|--registry-config|--repository-config|--repository-cache|--burst-limit|--qps|--plugins?)/i,
+)
+
 /** 使い方の表示。 */
 const help: Check = (args) =>
   args.length >= 1 &&
@@ -34,6 +43,34 @@ const help: Check = (args) =>
           value,
         ),
     )
+
+/**
+ * 端末のシェルへ渡す語。adb は引数を空白でつないで端末のシェルに渡すので、引用の中の空白でも区切る。
+ * 書き換える操作（dumpsys battery set・logcat -c など）は通さない。
+ */
+const deviceWords = (args: readonly Token[]) =>
+  texts(args)
+    .join(" ")
+    .split(/\s+/)
+    .filter((word) => word !== "")
+const dumpsys: Check = (args) => {
+  const words = deviceWords(args)
+  return (
+    args.every(({ value }) => /^[\w.:/\\=,@%+~ -]*$/.test(value)) &&
+    words.filter((word) => !word.startsWith("-")).length <= 2 &&
+    words.every(
+      (word) =>
+        /^-(a|l|c|h|-checkin|-proto)$/.test(word) ||
+        (!word.startsWith("-") &&
+          !/^(set|reset|unplug|enable|disable|put|clear|delete|remove|kill|stop|start|step|unforce|force|whitelist)(-[\w-]*)?$/i.test(
+            word,
+          )),
+    )
+  )
+}
+const logcat: Check = (args) =>
+  args.every(({ value }) => /^[\w.:/\\=,@%+~ -]*$/.test(value)) &&
+  deviceWords(args).every((word) => !/^(-[a-zA-Z]*[cfGPrnL]|--(clear|file|buffer-size|prune|rotate|wrap))/.test(word))
 
 const adb: Check = (args) => {
   const rest = args[0]?.value === "-s" ? args.slice(2) : args
@@ -52,7 +89,9 @@ const adb: Check = (args) => {
       "shell df",
       "shell id",
     ),
-    starts("shell getprop", "shell dumpsys", "shell pm list", "shell pm path", "shell ls", "shell ps", "logcat -d"),
+    starts("shell getprop", "shell pm list", "shell pm path", "shell ls", "shell ps"),
+    (tail) => tail[0]?.value === "shell" && tail[1]?.value === "dumpsys" && dumpsys(tail.slice(2)),
+    (tail) => tail[0]?.value === "logcat" && tail[1]?.value === "-d" && logcat(tail.slice(2)),
   )(rest)
 }
 
@@ -66,6 +105,23 @@ const sqlite: Check = (args) => {
     !/;\s*\S|load_extension|writefile|readfile|edit\s*\(|fts3_tokenizer|\n\s*\./i.test(sql)
   )
 }
+
+/**
+ * ImageMagick に渡す、ただのファイル名。「|コマンド」は実行され、「形式:名前」は読み方を変える
+ * （ephemeral: は読んだ後に消す）。「@一覧」は別のファイルから名前を読む。ドライブ（C:\）は除く。
+ */
+const imageFiles: Check = (args) =>
+  args.every(({ value }) => !value.includes("|") && !value.startsWith("@") && !/^(?![A-Za-z]:[\\/])[\w-]+:/.test(value))
+
+/** argparse・optparse は長いオプションの一意な省略形（--python-e・--outp）も受け付けるので、両方向の前方一致で見る。 */
+const exceptLong =
+  (names: readonly string[], pattern: RegExp): Check =>
+  (args) =>
+    except(pattern)(args) &&
+    args.every(({ value }) => {
+      const name = /^--([\w-]+)/.exec(value)?.[1]
+      return !name || !names.some((full) => full.startsWith(name) || name.startsWith(full))
+    })
 
 /** 版の表示だけを許可する道具。 */
 const VERSION_ONLY =
@@ -166,7 +222,10 @@ const rows: readonly (readonly [string, Check])[] = [
   ["xxd", (args) => options("bceglpsu")(args) && args.filter(({ value }) => !/^(-|\d+$|0x)/.test(value)).length <= 1],
   [
     "tar",
-    (args) => /^-?t[zjJv]*f$/.test(args[0]?.value ?? "") && args.slice(1).every(({ value }) => !value.startsWith("-")),
+    // 「ホスト:ファイル」は、接続先のアーカイブとして rsh・ssh を起動する。
+    (args) =>
+      /^-?t[zjJv]*f$/.test(args[0]?.value ?? "") &&
+      args.slice(1).every(({ value }) => !value.startsWith("-") && !/^(?![A-Za-z]:[\\/])[^\\/]*:/.test(value)),
   ],
   [
     "unzip",
@@ -202,19 +261,25 @@ const rows: readonly (readonly [string, Check])[] = [
   ],
   [
     "kubectl",
-    either(
-      exact("version --client", "config current-context", "cluster-info"),
-      sub({
-        get: except(/^(-o|--output)|secret/i),
-        describe: except(/secret/i),
-        logs: any,
-        "api-resources": any,
-        explain: any,
-        top: any,
-      }),
-    ),
+    (args) =>
+      noKubeOverride(args) &&
+      either(
+        exact("version --client", "config current-context", "cluster-info"),
+        sub({
+          get: except(/^(-o|--output|--template|--raw)|secret/i),
+          describe: except(/secret/i),
+          logs: any,
+          "api-resources": any,
+          explain: any,
+          top: any,
+        }),
+      )(args),
   ],
-  ["helm", sub({ list: any, status: any, history: any, search: any, version: any, lint: any })],
+  [
+    "helm",
+    (args) =>
+      noKubeOverride(args) && sub({ list: any, status: any, history: any, search: any, version: any, lint: any })(args),
+  ],
   [
     "terraform tofu",
     sub({
@@ -229,20 +294,23 @@ const rows: readonly (readonly [string, Check])[] = [
     "gitleaks",
     sub({
       version: none,
-      detect: except(/^(-r$|--report|-b$|--baseline|-f$)/),
-      git: except(/^(-r$|--report|-b$|--baseline|-f$)/),
-      dir: except(/^(-r$|--report|-b$|--baseline|-f$)/),
+      // 短いオプションは束ねたり値を続けたりできる（-rreport.json・-vr x）。
+      detect: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$)/),
+      git: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$)/),
+      dir: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$)/),
     }),
   ],
-  ["ffprobe", except(/^-(o$|report|print_filename|dump)|^(?!https?:|[A-Za-z]:)\w+:/i)],
+  // -f lavfi の入力は、フィルター（ametadata=…:file=）でファイルへ書き出せる。
+  ["ffprobe", except(/^-(o$|f$|report|print_filename|dump)|^(?!https?:|[A-Za-z]:)\w+:/i)],
   [
     "ffmpeg",
     words(
       "-hide_banner|-encoders|-decoders|-codecs|-formats|-filters|-hwaccels|-devices|-protocols|-pix_fmts|-sample_fmts|-layouts|-buildconf|-version",
     ),
   ],
-  ["magick", (args) => args[0]?.value === "identify" && except(/^-(write|set|define)/)(args)],
-  ["identify mediainfo", except(/^--?(write|log|output)/i)],
+  ["magick", (args) => args[0]?.value === "identify" && imageFiles(args) && except(/^-(write|set|define)/)(args)],
+  ["identify", (args) => imageFiles(args) && except(/^--?(write|log|output|set|define)/i)(args)],
+  ["mediainfo", except(/^--?(write|log|output)/i)],
   ["sqlite3", sqlite],
   [
     "make",
@@ -288,15 +356,43 @@ const rows: readonly (readonly [string, Check])[] = [
   ],
   [
     "mypy flake8 pylint bandit vulture pyflakes pycodestyle pydocstyle",
-    except(
-      /^(--config|--python-exec|--install-types|--cache-dir|--\w+-report|-o$|--output|--rcfile|--load-plugins|--init-hook|--pythonpath|-p$|--project|--exit-zero-o)/,
+    exceptLong(
+      [
+        "config",
+        "append-config",
+        "python-executable",
+        "install-types",
+        "cache-dir",
+        "output",
+        "tee",
+        "rcfile",
+        "load-plugins",
+        "init-hook",
+        "pythonpath",
+        "project",
+        "junit-xml",
+        "html-report",
+        "xml-report",
+        "txt-report",
+        "linecount-report",
+        "linecoverage-report",
+        "lineprecision-report",
+        "cobertura-xml-report",
+        "any-exprs-report",
+      ],
+      // -o は値を続けた形（-oout.txt）や束ねた形でも書き出す。
+      /^(--config|--python-exec|--install-types|--cache-dir|--\w+-report|-[a-zA-Z]*o|--output|--rcfile|--load-plugins|--init-hook|--pythonpath|-p$|--project|--exit-zero-o)/,
     ),
   ],
   ["black isort", except(/^(--config|--settings|--stdin|-c$|--code|--src)/)],
-  ["pip-audit pip_audit", except(/^(--fix|-o$|--output|--cache-dir=[A-Za-z]:|--require)/)],
+  [
+    "pip-audit pip_audit",
+    // -r は要件のファイルから仮の環境へ導入する（setup.py を実行しうる）。
+    exceptLong(["fix", "output", "require"], /^(--fix|-[a-zA-Z]*[or]|--output|--cache-dir=[A-Za-z]:|--require)/),
+  ],
   [
     "shellcheck hadolint markdownlint stylelint cspell knip depcheck actionlint yamllint typos oxlint",
-    except(/^(--fix|--write|-w$|--config|-c$|--custom|--plugin|-o$|--output|--rcfile|--external)/),
+    except(/^(--fix|--write|-w$|--config|-c$|--custom|--plugin|-[a-zA-Z]*o|--output|--rcfile|--external)/),
   ],
   [
     "biome",

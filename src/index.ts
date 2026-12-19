@@ -6,14 +6,13 @@ import { DEFAULT_ACTIONS, matchesAction, parseConfig } from "./config.ts"
 import type { DecisionApi } from "./decision.ts"
 import { redact } from "./redact.ts"
 import { combine, describe, explain, failure, message, review, STAGE_LABELS, type ReviewDeps } from "./review.ts"
-import { isProtectedPath } from "./safe/sensitive.ts"
-import { oneLine, STATUS_RPC, type Status } from "./status.ts"
+import { insideWorkspace, isProtectedEdit } from "./safe/paths.ts"
+import { loadOpenCodeRules, openCodeAsks } from "./user-rules.ts"
+import { displayCommand, oneLine, STATUS_RPC, type Status } from "./status.ts"
 import { textDecisions } from "./text.ts"
 
 /** 終了時に、実行中の審査と記録を待つ上限。 */
 const CLEANUP_MS = 10_000
-/** 表示に使う分だけ読む。 */
-const DISPLAY_SOURCE = 20_000
 const KEPT_ASK = "権限設定で確認が必要な操作（resolveAsk が false）"
 
 /**
@@ -37,8 +36,9 @@ const plugin: Plugin.Plugin = {
     const actions = parsed.ok ? parsed.config.actions : DEFAULT_ACTIONS
     const isTarget = (event: { action: string; resources?: readonly string[] }) =>
       matchesAction(actions, event.action) &&
-      // 通常の編集は審査しない。
-      (event.action !== "edit" || (event.resources ?? []).some(isProtectedPath))
+      // 通常の編集は審査しない。保護するファイルかは、書き方を変えたものやリンクの先も含めて見る。
+      // 相対パスは、プロセスの場所ではなく、プロジェクトの場所から読む。
+      (event.action !== "edit" || (event.resources ?? []).some((path) => isProtectedEdit(path, ctx.location?.directory ?? "")))
 
     if (!parsed.ok) {
       // 読込を失敗させると無審査になるため、対象の操作をすべて人の確認へ回す。
@@ -92,19 +92,27 @@ const plugin: Plugin.Plugin = {
       }
     }
 
-    const evaluate = async (event: Parameters<Parameters<typeof ctx.permission.hook<"evaluate">>[1]>[0]) => {
+    const evaluate = async (event: Parameters<Parameters<typeof ctx.permission.hook<"evaluate">>[1]>[0], keepAsk: boolean) => {
       const original = event.effect
-      const operation = calls.resolve(event, ctx.location?.directory ?? "")
+      const directory = ctx.location?.directory ?? ""
+      const resolved = calls.resolve(event, directory)
+      const operation = !isTarget(event) && ["read", "webfetch", "websearch"].includes(event.action) &&
+        event.resources.length > 0 && event.resources.every(r => r.trim() && r !== "*")
+        ? { ...resolved, complete: true, content: event.resources.join("\n") }
+        : resolved
+      const workspaceEdit = original === "ask" && operation.action === "edit" && insideWorkspace(event.resources, directory)
       const run = async () => {
         const start = performance.now()
         const base = {
           id: randomUUID(),
           sessionID: event.sessionID,
           action: operation.action,
-          command: channel ? oneLine(redact(operation.content.slice(0, DISPLAY_SOURCE))) : "",
+          command: channel ? displayCommand(operation.content) : "",
           mode: config.mode,
         }
-        const verdict = await review(deps, event.sessionID, operation, (stage) =>
+        const verdict = workspaceEdit
+          ? { effect: "allow", source: "rule", reason: "固定規則: 作業場所の中の編集" } as const
+          : await review(deps, event.sessionID, operation, (stage) =>
           notify({
             ...base,
             state: "reviewing",
@@ -114,10 +122,12 @@ const plugin: Plugin.Plugin = {
           }),
         )
         const elapsedMs = Math.round(performance.now() - start)
-        const effect = config.mode === "observe" ? verdict.effect : combine(original, verdict, config.resolveAsk)
+        const effect = config.mode === "observe" ? verdict.effect : combine(original, verdict, config.resolveAsk && !keepAsk)
         // 審査では許可でも、権限設定の ask が残るときは、その旨を理由にする。
-        const reason = effect !== "allow" && verdict.effect === "allow" ? KEPT_ASK : explain(verdict)
-        notify({ ...base, state: effect, reason: oneLine(reason), source: verdict.source, elapsedMs })
+        const reason = effect !== "allow" && verdict.effect === "allow"
+          ? keepAsk ? "権限設定で確認が必要な操作" : KEPT_ASK
+          : explain(verdict)
+        notify({ ...base, state: effect, reason: oneLine(redact(reason)), source: verdict.source, elapsedMs })
         if (audit)
           track(
             Promise.resolve().then(() =>
@@ -137,9 +147,21 @@ const plugin: Plugin.Plugin = {
 
     // 審査の入口を最初に登録する。これだけは、使えなければ読込を失敗させる。
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.effect === "deny" || !isTarget(event)) return
+      if (event.effect === "deny") return
+      const target = isTarget(event)
+      const prompt = event.effect === "ask" && config.resolveAsk && config.mode === "enforce"
+      if (!target && !prompt) return
       try {
-        await evaluate(event)
+        let keepAsk = false
+        if (prompt) {
+          const rules = await loadOpenCodeRules(ctx.location?.directory ?? "", event.agent)
+          // 計画中（plan）のシェルなどの確認は、OpenCodeの既定ではなく備えの ask で出るので、審査で決める。
+          // 審査の対象外の確認だけを、計画中は人に任せる。
+          keepAsk = (event.agent === "plan" && !target) || event.action === "question" || !rules ||
+            openCodeAsks(rules, event.action, event.resources)
+          if (keepAsk && !target) return
+        }
+        await evaluate(event, keepAsk)
       } catch (error) {
         // 想定外の失敗でも、無審査で通さない。
         if (config.mode === "observe") return

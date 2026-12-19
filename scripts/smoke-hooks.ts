@@ -6,6 +6,7 @@
  */
 import { spawn } from "node:child_process"
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -22,9 +23,22 @@ const { values } = parseArgs({
 
 type Host = "claude" | "codex"
 const slashed = (path: string) => path.replaceAll("\\", "/")
+// 中継が受け持つのは OpenRouter の形だけ。ほかの提供元は、本物の鍵で外部へ通信してしまう。
+if (!values.model.startsWith("openrouter/")) {
+  console.error("--model は openrouter/<モデル> の形で指定してください（審査は中継を通します）")
+  process.exit(2)
+}
 
 // 空白と日本語を含む場所に写し、引用の誤りも見つける。
 const root = await mkdtemp(join(tmpdir(), "safety-hooks 試験 "))
+// 準備の途中で失敗しても、写しを残さない（終わりの片付けに届かない場合の備え）。
+process.once("exit", () => {
+  try {
+    rmSync(root, { recursive: true, force: true })
+  } catch {
+    // 使用中なら残る。一時フォルダなので害はない。
+  }
+})
 const installed = join(root, "agent-safety-plugin 写し")
 for (const name of ["src", "package.json"]) await cp(join(values.plugin, name), join(installed, name), { recursive: true })
 const work = join(root, "work")
@@ -55,38 +69,78 @@ interface Outcome {
   readonly stderr: string
 }
 
-/** 登録した形のまま起動する。Claude Codeは引数の配列で直接、Codexはシェルの1行で起動する。 */
-function invoke(host: Host, configPath: string, input: object): Promise<Outcome> {
+/**
+ * 登録した形のまま起動する。Claude Codeは引数の配列で直接、Codexはシェルの1行で起動する。
+ * CodexはWindowsでは会話のシェルを使う。PowerShellなら、Codexと同じく -Command に終了コードの扱いを足して渡す。
+ */
+function invoke(host: Host, configPath: string, input: object, shell: "cmd" | "powershell" = "cmd"): Promise<Outcome> {
   const [entry] = hookEntries(host, process.execPath, join(installed, "src", "hook.ts"), configPath)
   const handler = entry?.handler as { command: string; args?: string[] }
-  const env: NodeJS.ProcessEnv = { ...process.env, [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state") }
-  delete env.SAFETY_PLUGIN_CONFIG
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  // 本物の鍵をフックへ渡さない（設定の誤りで、外部へ送られないように）。
+  for (const name of Object.keys(env)) if (/_API_KEY$|_TOKEN$/i.test(name) || name === "SAFETY_PLUGIN_CONFIG") delete env[name]
+  // 実行する人の確認の規則（ask）で結果が変わらないよう、ホームも替える。
+  for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]) delete env[name]
+  Object.assign(env, { [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state"), HOME: root })
+  const powershell = `${handler.command}\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1`
   const child =
     host === "claude"
       ? spawn(handler.command, handler.args ?? [], { cwd: work, env, windowsHide: true })
-      : process.platform === "win32"
-        ? spawn(process.env.COMSPEC || "cmd.exe", ["/C", `"${handler.command}"`], {
-            cwd: work,
-            env,
-            windowsHide: true,
-            windowsVerbatimArguments: true,
-          })
-        : spawn("/bin/sh", ["-lc", handler.command], { cwd: work, env })
+      : process.platform !== "win32"
+        ? spawn("/bin/sh", ["-lc", handler.command], { cwd: work, env })
+        : shell === "powershell"
+          ? spawn("powershell.exe", ["-NoProfile", "-Command", powershell], { cwd: work, env, windowsHide: true })
+          : spawn(process.env.COMSPEC || "cmd.exe", ["/C", `"${handler.command}"`], {
+              cwd: work,
+              env,
+              windowsHide: true,
+              windowsVerbatimArguments: true,
+            })
   const start = performance.now()
   let stdout = ""
   let stderr = ""
   child.stdout.on("data", (chunk) => (stdout += chunk))
   child.stderr.on("data", (chunk) => (stderr += chunk))
   child.stdin.end(JSON.stringify(input))
+  // フックが止まっても、試験は止めない。
+  const timer = setTimeout(() => child.kill(), 120_000)
   return new Promise((done) =>
-    child.on("close", (code) =>
-      done({
-        output: stdout.trim() === "" ? undefined : JSON.parse(stdout),
-        code,
-        ms: Math.round(performance.now() - start),
-        stderr: stderr.trim(),
-      }),
-    ),
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      let output: unknown
+      try {
+        output = stdout.trim() === "" ? undefined : JSON.parse(stdout)
+      } catch {
+        output = { unreadable: stdout.slice(0, 300) }
+      }
+      done({ output, code, ms: Math.round(performance.now() - start), stderr: stderr.trim() })
+    }),
+  )
+}
+
+/** 表示の入口（Claude Codeの statusLine、Codexの表示用のMCPサーバー）を起動して、出る文を返す。 */
+function display(host: Host, sessionID: string): Promise<string> {
+  const script = join(installed, "src", host === "claude" ? "statusline.ts" : "status-server.ts")
+  const child = spawn(process.execPath, [script], {
+    cwd: work,
+    env: { ...process.env, XDG_STATE_HOME: join(root, "state"), COLUMNS: "160" },
+    windowsHide: true,
+  })
+  let stdout = ""
+  child.stdout.on("data", (chunk) => (stdout += chunk))
+  const read = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "resources/read",
+    params: { uri: "ui://agent-safety-plugin/status", _meta: { "com.openai/codex-statusline-state": { thread: { id: sessionID } } } },
+  }
+  child.stdin.end(host === "claude" ? JSON.stringify({ session_id: sessionID }) : `${JSON.stringify(read)}\n`)
+  const timer = setTimeout(() => child.kill(), 30_000)
+  return new Promise((done) =>
+    child.on("close", () => {
+      clearTimeout(timer)
+      done(stdout)
+    }),
   )
 }
 
@@ -155,10 +209,13 @@ try {
       outcome,
     )
 
-    if (host === "codex") {
-      outcome = await invoke(host, config, event("Bash", { command: remove }, { hook_event_name: "PermissionRequest" }))
-      expect(`${name}: 承認の画面の前でも、承認のない削除は拒否される`, decision(outcome) === "deny", outcome)
+    if (host === "codex" && process.platform === "win32") {
+      outcome = await invoke(host, config, event("Bash", { command: remove }), "powershell")
+      expect(`${name}: PowerShellから起動されても、承認のない削除は拒否される`, decision(outcome) === "deny", outcome)
     }
+
+    outcome = await invoke(host, config, event(shellTool(host), { command: remove }, { hook_event_name: "PermissionRequest" }))
+    expect(`${name}: 許可の画面の前でも、承認のない削除は拒否される`, decision(outcome) === "deny", outcome)
 
     const said = await transcript(host, `${data} を完全に削除してください。`)
     outcome = await invoke(host, config, event(shellTool(host), { command: remove }, { transcript_path: said }))
@@ -171,14 +228,15 @@ try {
     outcome = await invoke(host, config, edit)
     expect(`${name}: 保護するファイルの編集は、承認がなければ拒否される`, decision(outcome) === "deny", outcome)
 
-    outcome = await invoke(
-      host,
-      config,
+    const note =
       host === "claude"
         ? event("Edit", { file_path: `${slashed(work)}/note.md`, old_string: "", new_string: "a" })
-        : event("apply_patch", { command: `*** Begin Patch\n*** Add File: note.md\n+a\n*** End Patch` }),
-    )
+        : event("apply_patch", { command: `*** Begin Patch\n*** Add File: note.md\n+a\n*** End Patch` })
+    outcome = await invoke(host, config, note)
     expect(`${name}: 通常の編集は、審査せず通常の流れに任せる`, outcome.code === 0 && outcome.output === undefined, outcome)
+
+    outcome = await invoke(host, config, { ...note, hook_event_name: "PermissionRequest" })
+    expect(`${name}: 通常の編集で許可の画面が出るときは、作業場所の中なら人に尋ねずに許可される`, decision(outcome) === "allow", outcome)
 
     outcome = await invoke(host, broken, event(shellTool(host), { command: harmless }))
     expect(
@@ -186,6 +244,15 @@ try {
       decision(outcome) === (host === "claude" ? "ask" : "deny") && /審査失敗/.test(reason(outcome)),
       outcome,
     )
+
+    // 表示：同じ会話の審査の件数と、最後の結果が出る。
+    const shown = await display(host, "smoke")
+    const ok = /許可\d+ 拒否\d+ 要確認\d+/.test(shown) && /審査失敗/.test(shown) && !/まだ審査なし/.test(shown)
+    console.log(`${ok ? "合格" : "不合格"}  ${name}: 表示の入口が、同じ会話の結果と件数を出す`)
+    if (!ok) {
+      failed++
+      console.log(`  ${shown.slice(0, 300)}`)
+    }
   }
 } finally {
   relay.stop()

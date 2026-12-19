@@ -1,4 +1,4 @@
-import type { Status } from "./status.ts"
+import { oneLine, type Status } from "./status.ts"
 
 /** CLIの表示の組み立て。画面の部品から切り離し、単体で試せるようにする。 */
 
@@ -12,6 +12,8 @@ export interface Active extends Status {
 export interface Board {
   readonly active: readonly Active[]
   readonly last: Status | undefined
+  /** last を受け取った時刻。 */
+  readonly lastAt?: number
   readonly counts: { readonly allow: number; readonly ask: number; readonly deny: number }
 }
 
@@ -25,14 +27,14 @@ export function update(board: Board, status: Status, now: number): Board {
     const since = board.active.find((item) => item.id === status.id)?.since ?? now
     return { ...board, active: [...active, { ...status, since }] }
   }
-  return { active, last: status, counts: { ...board.counts, [status.state]: board.counts[status.state] + 1 } }
+  return { active, last: status, lastAt: now, counts: { ...board.counts, [status.state]: board.counts[status.state] + 1 } }
 }
 
 /** 長く起動したままでも増え続けないよう、覚えておく会話の数。 */
 export const MAX_BOARDS = 50
 
 /** 会話ごとの表示に1つの知らせを反映する。新しい会話が増えたら、最も古く更新された会話を忘れる。 */
-export function record(
+export function updateBoards(
   boards: Readonly<Record<string, Board>>,
   root: string,
   status: Status,
@@ -64,7 +66,8 @@ export function duration(ms: number): string {
   const total = Math.round(value / 1000)
   return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`
 }
-const name = (status: Status) => (status.action === "shell" ? status.command : `${status.action} ${status.command}`)
+// 操作の名前も、制御文字で画面を崩さないよう1行にする。
+const name = (status: Status) => (status.action === "shell" ? status.command : `${oneLine(status.action)} ${status.command}`)
 
 /** 状態の記号と名前。件数の表示にも同じ名前を使う。 */
 export const STATE_LABELS = {
@@ -82,6 +85,13 @@ function label(status: Status, elapsedMs: number, others = ""): { tone: Tone; la
   return { tone, label: `${mark} ${state}${observed} ${status.reason}${others}${time}` }
 }
 
+/**
+ * 描き直しを続けるか。最後に描いた時刻で決める（今の時刻で決めると、時計の進みが遅れたときに
+ * 古くなった審査を「中断」へ切り替える前に止まり、「審査中」のまま残る）。
+ */
+export const needsTick = (board: Board, renderedAt: number) =>
+  board.active.some((item) => renderedAt - item.since < STALE_MS)
+
 /** 表示する内容。まだ何もなければ undefined。 */
 export function render(board: Board, now: number): View | undefined {
   const { allow, ask, deny } = board.counts
@@ -96,6 +106,10 @@ export function render(board: Board, now: number): View | undefined {
     const others = active.length > 1 ? `（ほか${active.length - 1}件）` : ""
     return { ...label(current, now - current.since, others), command: name(current), summary }
   }
+  // フックが打ち切られたなどで結果が届かなかった審査は、前の結果に戻さず、中断したと示す。
+  const lost = board.active.at(-1)
+  if (lost && (!board.last || lost.since >= (board.lastAt ?? 0)))
+    return { tone: "warning", label: `${STATE_LABELS.ask.mark} 中断 審査の結果が届きません`, command: name(lost), summary }
   return board.last && { ...label(board.last, board.last.elapsedMs), command: name(board.last), summary }
 }
 
@@ -121,12 +135,23 @@ export function tint(color: Rgb, background: Rgb, mode: "dark" | "light", streng
       .padStart(2, "0")
   return `#${mix(base.r, color.r)}${mix(base.g, color.g)}${mix(base.b, color.b)}`
 }
-/** 表示幅に収める。全角は2桁として数える。 */
+/** 1文字の表示幅。結合文字（アクセント、異体字セレクタ）と幅のない文字は0桁、全角と絵文字は2桁。 */
+const charWidth = (char: string) =>
+  /^[\p{M}\p{Cf}]$/u.test(char)
+    ? 0
+    : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{18aff}\u{1b000}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{3fffd}]|\p{Extended_Pictographic}/u.test(char)
+      ? 2
+      : 1
+/** 表示幅。全角は2桁として数える。 */
+export const textWidth = (value: string) => [...value].reduce((sum, char) => sum + charWidth(char), 0)
+
+/** 表示幅に収める。 */
 export function fit(value: string, width: number): string {
+  if (textWidth(value) <= width) return value
   let used = 0
   let output = ""
   for (const char of value) {
-    const size = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠￠-￦]|\p{Extended_Pictographic}/u.test(char) ? 2 : 1
+    const size = charWidth(char)
     if (used + size > width - 1) return width > 0 ? `${output}…` : ""
     used += size
     output += char

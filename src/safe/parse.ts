@@ -9,6 +9,8 @@ export interface Token {
   readonly dynamic: boolean
   /** 動的でも、秘密のファイルを指さないと分かるパス。 */
   readonly path: boolean
+  /** PowerShellで、引用符や変数を含む元の書き方。禁止の判定に使う。 */
+  readonly raw?: string
 }
 
 export type Command = readonly Token[]
@@ -96,10 +98,12 @@ export function parsePosix(text: string): Command[] | undefined {
       active = quoted = true
       i = end + 1
     } else if (char === "\\") {
+      // 引用符の外の \ は、bashと同じく外して次の1文字をそのまま使う（`.e\nv` は `.env`）。
+      // 引用と同じく、ワイルドカードにもコマンド名の別名にもならない。
       if (!/^\\[A-Za-z0-9_.*-]/.test(rest)) return undefined
-      value += char
-      active = true
-      i++
+      value += rest[1] as string
+      active = quoted = true
+      i += 2
     } else if (char === "$") {
       const match = SAFE_VARIABLE.exec(rest)
       if (!match) return undefined

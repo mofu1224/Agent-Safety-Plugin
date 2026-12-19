@@ -108,6 +108,32 @@ function* objects(text: string): Generator<string> {
   }
 }
 
+/** 正しいJSONの中で、同じ対象に同じ名前の項目が2つあるか。JSON.parse は後の値だけを残すため、元の文字列を読む。 */
+function repeatsKey(json: string): boolean {
+  // 対象ごとの名前の集まり（配列なら null）と、次の文字列が名前かどうか。
+  const stack: { readonly keys: Set<string> | null; expectKey: boolean }[] = []
+  for (let at = 0; at < json.length; at++) {
+    const char = json[at]
+    const top = stack.at(-1)
+    if (char === "{") stack.push({ keys: new Set(), expectKey: true })
+    else if (char === "[") stack.push({ keys: null, expectKey: false })
+    else if (char === "}" || char === "]") stack.pop()
+    else if (char === "," && top?.keys) top.expectKey = true
+    else if (char === '"') {
+      const start = at
+      for (at++; at < json.length && json[at] !== '"'; at++) if (json[at] === "\\") at++
+      if (top?.keys && top.expectKey) {
+        // \u0061 などの書き方の違いでも同じ名前とみなす。
+        const key = JSON.parse(json.slice(start, at + 1)) as string
+        if (top.keys.has(key)) return true
+        top.keys.add(key)
+        top.expectKey = false
+      }
+    }
+  }
+  return false
+}
+
 /** 照合番号の合う、ただ1つの回答だけを読む。 */
 function readValues(text: unknown, id: string, names: readonly string[]): Record<string, unknown> {
   const found: Record<string, unknown>[] = []
@@ -116,7 +142,8 @@ function readValues(text: unknown, id: string, names: readonly string[]): Record
   for (const part of objects(answer)) {
     try {
       const value = JSON.parse(part) as Record<string, unknown>
-      if (value.id === id) found.push(value)
+      // 同じ名前の値が2つあれば、どちらが答えか分からないため、読めない回答として扱う。
+      if (value.id === id) found.push(repeatsKey(part) ? {} : value)
     } catch {
       // 回答ではない部分。
     }
@@ -132,7 +159,7 @@ function readValues(text: unknown, id: string, names: readonly string[]): Record
     !names.every((name) => valid(only[name]))
   )
     throw Object.assign(new Error("モデルの回答を読み取れません"), { reason: "invalid_answer" })
-  // 依頼を超える部分があれば、承認とみなさない。
+  // 依頼を超える部分があれば、承認とみなさない（空の答えは、モデルが「無い」の意味で返すことが多い）。
   if (approval && !/^\s*(none|nothing|n\/a)?\s*\.?\s*$/i.test(String(only.extra)))
     return { ...only, [APPROVAL]: Math.min(Number(only[APPROVAL]), BEYOND_APPROVAL) }
   return only

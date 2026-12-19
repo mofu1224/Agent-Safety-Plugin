@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { API_KINDS, BUILTIN_PROVIDERS, type ApiKind, type Provider } from "./api.ts"
+import { isRecord } from "../json.ts"
 
 export interface HostSettings {
   /** OpenCodeの options と同じ形。parseConfig で検証する。 */
@@ -22,9 +23,6 @@ export function configPath(env: Env = process.env): string {
   if (env.SAFETY_PLUGIN_CONFIG) return env.SAFETY_PLUGIN_CONFIG
   return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-safety-plugin", "config.json")
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 const PROVIDER_KEYS = new Set(["api", "baseURL", "apiKeyEnv", "headers", "body"])
 
@@ -62,8 +60,12 @@ export function parseSettings(data: unknown): SettingsResult {
     const apiKeyEnv = value.apiKeyEnv === undefined ? base?.apiKeyEnv : value.apiKeyEnv
     if (typeof api !== "string" || !API_KINDS.includes(api as ApiKind))
       return fail(`providers.${id}.api は ${API_KINDS.join("、")} のいずれかです`)
-    if (typeof baseURL !== "string" || !/^https?:\/\/\S+$/.test(baseURL))
+    if (typeof baseURL !== "string" || !/^https?:\/\/\S+$/.test(baseURL) || !URL.canParse(baseURL))
       return fail(`providers.${id}.baseURL は http か https のURLです`)
+    // URLに書いた認証情報は、エラーの文や記録に出やすい。鍵は環境変数かヘッダーで渡す。
+    const url = new URL(baseURL)
+    if (url.username !== "" || url.password !== "")
+      return fail(`providers.${id}.baseURL に認証情報を含めないでください（apiKeyEnv か headers を使います）`)
     if (apiKeyEnv !== undefined && apiKeyEnv !== null && (typeof apiKeyEnv !== "string" || apiKeyEnv === ""))
       return fail(`providers.${id}.apiKeyEnv は環境変数の名前です`)
     const headers = value.headers ?? base?.headers
