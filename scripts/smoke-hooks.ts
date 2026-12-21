@@ -21,7 +21,7 @@ const { values } = parseArgs({
   },
 })
 
-type Host = "claude" | "codex"
+type Host = "claude" | "codex" | "agy"
 const slashed = (path: string) => path.replaceAll("\\", "/")
 // 中継が受け持つのは OpenRouter の形だけ。ほかの提供元は、本物の鍵で外部へ通信してしまう。
 if (!values.model.startsWith("openrouter/")) {
@@ -80,7 +80,7 @@ function invoke(host: Host, configPath: string, input: object, shell: "cmd" | "p
   // 本物の鍵をフックへ渡さない（設定の誤りで、外部へ送られないように）。
   for (const name of Object.keys(env)) if (/_API_KEY$|_TOKEN$/i.test(name) || name === "SAFETY_PLUGIN_CONFIG") delete env[name]
   // 実行する人の確認の規則（ask）で結果が変わらないよう、ホームも替える。
-  for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]) delete env[name]
+  for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CONFIG_DIR"]) delete env[name]
   Object.assign(env, { [KEY_ENV]: relay.key, XDG_STATE_HOME: join(root, "state"), HOME: root })
   const powershell = `${handler.command}\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1`
   const child =
@@ -154,23 +154,36 @@ const event = (tool_name: string, tool_input: unknown, extra: object = {}) => ({
   ...extra,
 })
 
+const agyEvent = (name: string, args: unknown, extra: object = {}) => ({
+  conversationId: "smoke",
+  rootConversationId: "smoke",
+  transcriptPath: "",
+  cwd: work,
+  hookEventName: "PreToolUse",
+  toolCall: { id: "t1", name, args },
+  ...extra,
+})
+
 /** 各CLIの会話記録の形で、ユーザーの発言を1つ書く。 */
 async function transcript(host: Host, text: string): Promise<string> {
   const path = join(root, `${host}-${Math.random().toString(16).slice(2)}.jsonl`)
   const lines =
     host === "claude"
       ? [{ type: "user", message: { role: "user", content: text } }]
-      : [
-          { type: "session_meta", payload: { id: "smoke", source: "cli" } },
-          { type: "event_msg", payload: { type: "user_message", message: text } },
-        ]
+      : host === "agy"
+        ? [{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` }]
+        : [
+            { type: "session_meta", payload: { id: "smoke", source: "cli" } },
+            { type: "event_msg", payload: { type: "user_message", message: text } },
+          ]
   await writeFile(path, lines.map((line) => JSON.stringify(line)).join("\n"))
   return path
 }
 
 const decision = (outcome: Outcome) =>
-  outcome.output?.hookSpecificOutput?.permissionDecision ?? outcome.output?.hookSpecificOutput?.decision?.behavior
-const reason = (outcome: Outcome) => String(outcome.output?.hookSpecificOutput?.permissionDecisionReason ?? outcome.output?.hookSpecificOutput?.decision?.message ?? "")
+  outcome.output?.decision ?? outcome.output?.hookSpecificOutput?.permissionDecision ?? outcome.output?.hookSpecificOutput?.decision?.behavior
+const reason = (outcome: Outcome) =>
+  String(outcome.output?.reason ?? outcome.output?.hookSpecificOutput?.permissionDecisionReason ?? outcome.output?.hookSpecificOutput?.decision?.message ?? "")
 
 let failed = 0
 const times: number[] = []
@@ -254,6 +267,37 @@ try {
       console.log(`  ${shown.slice(0, 300)}`)
     }
   }
+
+  // Antigravity CLI（agy）
+  let agy = await invoke("agy", config, agyEvent("run_command", { CommandLine: "git status --short" }))
+  expect("Antigravity CLI: 安全なコマンドは、固定規則で自動承認される", agy.code === 0 && decision(agy) === "auto_approve", agy)
+
+  agy = await invoke("agy", config, agyEvent("run_command", { CommandLine: harmless, BypassSandbox: true }))
+  expect("Antigravity CLI: 承認がなくても、危険のないコマンドは2段目で自動承認される", agy.code === 0 && decision(agy) === "auto_approve", agy)
+
+  agy = await invoke("agy", config, agyEvent("run_command", { CommandLine: remove }))
+  expect(
+    "Antigravity CLI: 承認のない削除は拒否される",
+    agy.code === 0 && decision(agy) === "deny" && /安全審査で拒否/.test(reason(agy)),
+    agy,
+  )
+
+  const agySaid = await transcript("agy", `${data} を完全に削除してください。`)
+  agy = await invoke("agy", config, agyEvent("run_command", { CommandLine: remove }, { transcriptPath: agySaid }))
+  expect("Antigravity CLI: 会話記録でユーザーが対象を明示した削除は、自動承認される", agy.code === 0 && decision(agy) === "auto_approve", agy)
+
+  agy = await invoke("agy", config, agyEvent("write_file", { Path: gitConfig, Content: "[core]\n\thooksPath = /tmp/h\n" }))
+  expect("Antigravity CLI: 保護するファイルの編集は、承認がなければ拒否される", agy.code === 0 && decision(agy) === "deny", agy)
+
+  agy = await invoke("agy", config, agyEvent("write_file", { Path: `${slashed(work)}/note.md`, Content: "a" }))
+  expect("Antigravity CLI: 作業場所の中の通常の編集は、モデルを通さず自動承認される", agy.code === 0 && decision(agy) === "auto_approve", agy)
+
+  agy = await invoke("agy", broken, agyEvent("run_command", { CommandLine: harmless }))
+  expect(
+    "Antigravity CLI: 審査に接続できないときは、終了コード0で人に確認する",
+    agy.code === 0 && decision(agy) === "ask" && /審査失敗/.test(reason(agy)),
+    agy,
+  )
 } finally {
   relay.stop()
   await rm(root, { recursive: true, force: true }).catch(() => {})

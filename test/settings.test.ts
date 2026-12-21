@@ -8,6 +8,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import {
+  AGY_HOOK_NAME,
+  AGY_MATCHER,
   changeHooks,
   changeSettings,
   CLAUDE_MATCHER,
@@ -229,6 +231,17 @@ test("フックの登録: Homebrewの node は、更新しても消えないリ�
     assert.equal(stableNode(path, links()), path)
     assert.ok(!isVersionedNode(path), path)
   }
+})
+
+test("Antigravity CLIのプラグインの hooks.json は、登録のスクリプトと同じフック名・matcher・時間", async () => {
+  const plugin = JSON.parse(await readFile(join(import.meta.dirname, "..", "hooks.json"), "utf8"))
+  const entries = hookEntries("agy", "node", "x")
+  assert.ok(plugin[AGY_HOOK_NAME])
+  const [group] = plugin[AGY_HOOK_NAME].PreToolUse
+  assert.equal(group.matcher, AGY_MATCHER)
+  assert.equal(group.hooks[0].type, "command")
+  assert.equal(group.hooks[0].command, "node ./src/hook.ts agy")
+  assert.equal(group.hooks[0].timeout, (entries[0]?.handler as { timeout: number }).timeout)
 })
 
 test("Claude Codeの許可の画面の前の matcher は、人とのやりとりの道具だけを除く", () => {

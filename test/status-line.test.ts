@@ -360,9 +360,10 @@ test("表示用のコマンドは、秘匿処理をしてから縮め、文字�
   assert.equal([...emoji].length, 301)
 })
 
-test("版の表記は、package.json・Claude Codeのプラグイン・表示のサーバーで揃う", async () => {
+test("版の表記は、package.json・プラグイン・表示のサーバーで揃う", async () => {
   const read = async (path: string) => JSON.parse(await readFile(join(root, path), "utf8")).version
   const version = await read("package.json")
   assert.equal(await read(".claude-plugin/plugin.json"), version)
+  assert.equal(await read(".antigravity-plugin/plugin.json"), version)
   assert.equal(((await respond({ id: 1, method: "initialize", params: {} })) as any).result.serverInfo.version, version)
 })

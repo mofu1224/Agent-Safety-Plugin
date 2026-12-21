@@ -154,6 +154,8 @@ export function unmanagedAsks(original: string, actions: readonly string[]): str
 
 /** Claude Code・Codex CLIのフックの登録に付ける目印。登録の入れ替えと削除に使う。 */
 export const HOOK_LABEL = "安全審査（agent-safety-plugin）"
+/** Antigravity CLIの hooks.json の最上位のフック名。 */
+export const AGY_HOOK_NAME = "agent-safety-plugin"
 
 /** フックの登録。command と args は、そのCLIで起動できる形に組み立て済みのもの。 */
 export interface HookEntry {
@@ -171,6 +173,7 @@ export const CLAUDE_MATCHER = "^(Bash|PowerShell|Monitor|Edit|Write|MultiEdit|No
  */
 export const CLAUDE_PERMISSION_MATCHER = "^(?!(AskUserQuestion|ExitPlanMode)$)"
 export const CODEX_MATCHER = "^(Bash|apply_patch)$|^mcp__"
+export const AGY_MATCHER = "^(run_command|write_file|edit_file|call_mcp_tool|list_resources|read_resource|read_url)$|^mcp_|^browser_"
 
 /**
  * 引用符なしで、cmd.exe・PowerShell・bash のどれに渡しても同じ1語になる形か。
@@ -251,7 +254,7 @@ export function commandLine(
 
 /** そのCLIへ登録するフック。node と審査の入口は絶対パスで指定する。 */
 export function hookEntries(
-  host: "claude" | "codex",
+  host: "claude" | "codex" | "agy",
   node: string,
   script: string,
   config?: string,
@@ -281,6 +284,19 @@ export function hookEntries(
         handler: { type: "command", command: node, args, timeout: HOOK_TIMEOUT_SECONDS, statusMessage: HOOK_LABEL },
       },
     ]
+  if (host === "agy") {
+    return [
+      {
+        event: "PreToolUse",
+        matcher: AGY_MATCHER,
+        handler: {
+          type: "command",
+          command: commandLine([node, ...args], platform, shortName),
+          timeout: HOOK_TIMEOUT_SECONDS,
+        },
+      },
+    ]
+  }
   const handler = {
     type: "command",
     command: commandLine([node, ...args], platform, shortName),
@@ -361,5 +377,57 @@ export function changeHooks(original: string, entries: readonly HookEntry[]): st
   // 自分の登録を外して空になったときだけ、hooks も外す（利用者が書いた空の hooks は残す）。
   const after = read(text).hooks
   if (touched && isRecord(after) && Object.keys(after).length === 0) set(["hooks"], undefined)
+  return bom + text
+}
+
+/**
+ * Antigravity CLIの hooks.json に、このプラグインの登録（最上位の "agent-safety-plugin"）を入れる。
+ * entries が空なら外すだけ。ほかのフックには触れない。利用者が足した matcher は残す。
+ */
+export function changeAgyHooks(original: string, entries: readonly HookEntry[]): string {
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
+  if (original.slice(bom.length).trim() === "" && entries.length === 0) return original
+  let text = original.slice(bom.length).trim() === "" ? "{}" : original.slice(bom.length)
+  const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "
+  const formattingOptions = {
+    insertSpaces: !indent.startsWith("\t"),
+    tabSize: indent.startsWith("\t") ? 1 : indent.length,
+    eol: text.includes("\r\n") ? "\r\n" : "\n",
+  }
+  const set = (path: JSONPath, value: unknown) => {
+    text = applyEdits(text, modify(text, path, value, { formattingOptions }))
+  }
+  const root = read(text)
+  const existing = root[AGY_HOOK_NAME]
+  if (existing !== undefined && !isRecord(existing))
+    throw new Error(`${AGY_HOOK_NAME} の形を判別できません。手動で変更してください`)
+  if (entries.length === 0) {
+    if (existing !== undefined) set([AGY_HOOK_NAME], undefined)
+    return bom + text
+  }
+  const next: Record<string, unknown> = {}
+  for (const event of new Set(entries.map((entry) => entry.event))) {
+    const prevGroups = isRecord(existing) ? existing[event] : undefined
+    const prevMatcher =
+      Array.isArray(prevGroups) && prevGroups.length === 1 && isRecord(prevGroups[0]) && typeof prevGroups[0].matcher === "string"
+        ? prevGroups[0].matcher
+        : undefined
+    const matcherOf = (matcher: string) => {
+      if (prevMatcher === undefined) return matcher
+      if (prevMatcher === "*" || prevMatcher.trim() === "" || prevMatcher.includes(matcher)) return prevMatcher
+      const merged = `(?:${prevMatcher})|(?:${matcher})`
+      try {
+        new RegExp(merged)
+        return merged
+      } catch {
+        return matcher
+      }
+    }
+    next[event] = entries
+      .filter((entry) => entry.event === event)
+      .map((entry) => ({ matcher: matcherOf(entry.matcher), hooks: [entry.handler] }))
+  }
+  if (JSON.stringify(existing) === JSON.stringify(next)) return bom + text
+  set([AGY_HOOK_NAME], next)
   return bom + text
 }

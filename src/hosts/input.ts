@@ -1,5 +1,5 @@
 /**
- * Claude Code・Codex CLIのフックの入力を、審査対象の操作に変える。
+ * Claude Code・Codex CLI・Antigravity CLIのフックの入力を、審査対象の操作に変える。
  * 操作の名前はOpenCodeの権限アクションにそろえ（shell・edit・<サーバー>_<ツール>）、
  * actions の設定と固定規則をそのまま使えるようにする。
  */
@@ -8,11 +8,13 @@ import type { Operation } from "../types.ts"
 import { isRecord } from "../json.ts"
 import { commandFragments } from "../safe/fragments.ts"
 
-export type Host = "claude" | "codex"
-export const HOSTS: readonly Host[] = ["claude", "codex"]
+export type Host = "claude" | "codex" | "agy"
+export const HOSTS: readonly Host[] = ["claude", "codex", "agy"]
 
 export interface HookInput {
   readonly session_id: string
+  /** サブエージェントのときに親（最上位）の会話のID。Antigravityが送る。 */
+  readonly root_session_id?: string | undefined
   readonly transcript_path: string | null
   readonly cwd: string
   readonly hook_event_name: string
@@ -29,8 +31,29 @@ export interface Target {
 }
 
 /** フックの入力を検証する。足りなければ例外にする（呼び出し側で人の確認か拒否に回す）。 */
-export function readHookInput(value: unknown): HookInput {
+export function readHookInput(value: unknown, host: Host = "claude"): HookInput {
   if (!isRecord(value)) throw new Error("フックの入力がオブジェクトではありません")
+  if (host === "agy") {
+    const { conversationId, rootConversationId, transcriptPath, cwd, hookEventName, toolCall } = value
+    if (
+      typeof conversationId !== "string" ||
+      conversationId === "" ||
+      typeof hookEventName !== "string" ||
+      !isRecord(toolCall) ||
+      typeof toolCall.name !== "string" ||
+      toolCall.name === ""
+    )
+      throw new Error("フックの入力に必要な項目がありません")
+    return {
+      session_id: conversationId,
+      root_session_id: typeof rootConversationId === "string" && rootConversationId !== "" ? rootConversationId : undefined,
+      transcript_path: typeof transcriptPath === "string" && transcriptPath !== "" ? transcriptPath : null,
+      cwd: typeof cwd === "string" ? cwd : "",
+      hook_event_name: hookEventName,
+      tool_name: toolCall.name,
+      tool_input: toolCall.args,
+    }
+  }
   const { session_id, transcript_path, cwd, hook_event_name, tool_name, tool_input, permission_mode } = value
   if (typeof session_id !== "string" || typeof hook_event_name !== "string" || typeof tool_name !== "string")
     throw new Error("フックの入力に必要な項目がありません")
@@ -53,11 +76,69 @@ const CLAUDE_EDITS: Readonly<Record<string, string>> = {
   NotebookEdit: "notebook_path",
 }
 
+/** Antigravity CLIのファイル編集のツール。 */
+const AGY_EDITS: ReadonlySet<string> = new Set(["write_file", "edit_file"])
+
 export function toTarget(host: Host, input: HookInput, platform: NodeJS.Platform = process.platform): Target {
   const tool = input.tool_name
   const args = isRecord(input.tool_input) ? input.tool_input : {}
   const directory = typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : input.cwd
   const base = { segments: [] as string[], directory, complete: true, shell: undefined }
+
+  if (host === "agy") {
+    if (tool === "run_command") {
+      const content = typeof args.CommandLine === "string" ? args.CommandLine : ""
+      return {
+        operation: {
+          ...base,
+          action: "shell",
+          content,
+          segments: split(content),
+          shell: platform === "win32" ? "powershell" : "posix",
+          complete: typeof args.CommandLine === "string" && content.trim() !== "",
+        },
+        resources: [],
+      }
+    }
+    if (AGY_EDITS.has(tool)) {
+      const paths = typeof args.Path === "string" && args.Path !== "" ? [args.Path] : []
+      const resources = paths.map((path) => (isAbsolute(path) || directory === "" ? path : resolve(directory, path)))
+      return {
+        operation: {
+          ...base,
+          action: "edit",
+          content: `Edit files: ${resources.join(", ")}`,
+          segments: resources,
+          complete: resources.length > 0,
+        },
+        resources,
+      }
+    }
+    if (tool === "call_mcp_tool") {
+      const server = typeof args.ServerName === "string" ? args.ServerName.trim() : ""
+      const name = typeof args.ToolName === "string" ? args.ToolName.trim() : ""
+      if (server !== "" && name !== "") {
+        return {
+          operation: {
+            ...base,
+            action: `${server}_${name}`,
+            content: JSON.stringify(args.Arguments ?? {}),
+          },
+          resources: [],
+        }
+      }
+      return {
+        operation: { ...base, action: tool, content: JSON.stringify(input.tool_input ?? {}), complete: false },
+        resources: [],
+      }
+    }
+    const eagerDouble = /^mcp__(.+?)__(.+)$/.exec(tool)
+    const eager = eagerDouble ? `${eagerDouble[1]}_${eagerDouble[2]}` : /^mcp_(.+)$/.exec(tool)?.[1]
+    return {
+      operation: { ...base, action: eager ?? tool, content: JSON.stringify(input.tool_input ?? {}) },
+      resources: [],
+    }
+  }
 
   // シェル。Claude CodeのBashは、WindowsでもGit Bashで動く。
   if (tool === "Bash" || tool === "PowerShell" || tool === "Monitor") {

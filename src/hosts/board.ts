@@ -92,9 +92,9 @@ const LEFTOVER_MS = 60 * 60 * 1000
 /** 古い会話の記録と、残った一時ファイルを消す。新しい会話の最初の1回だけ行う。 */
 async function prune(folder: string, now: number): Promise<void> {
   for (const name of await readdir(folder)) {
-    const keep = /^(claude|codex)-[0-9a-f]{32}\.jsonl$/.test(name)
+    const keep = /^(claude|codex|agy)-[0-9a-f]{32}\.jsonl$/.test(name)
       ? KEEP_MS
-      : /^((claude|codex)-[0-9a-f]{32}\.jsonl\.(\d+\.tmp|lock)|methods\.json\.\d+\.tmp)$/.test(name)
+      : /^((claude|codex|agy)-[0-9a-f]{32}\.jsonl\.(\d+\.tmp|lock)|methods\.json\.\d+\.tmp)$/.test(name)
         ? LEFTOVER_MS
         : undefined
     if (keep === undefined) continue
