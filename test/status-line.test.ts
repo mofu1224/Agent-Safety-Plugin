@@ -6,11 +6,12 @@ import { dirname, join } from "node:path"
 import { after, before, test } from "node:test"
 import { promisify, stripVTControlCharacters } from "node:util"
 import { parse } from "smol-toml"
-import { changeClaudeStatus, changeCodexStatus, claudeCommand, CODEX_SERVER } from "../scripts/status-line.ts"
+import { agyCommand, changeAgyStatus, changeClaudeStatus, changeCodexStatus, claudeCommand, CODEX_SERVER } from "../scripts/status-line.ts"
+import { backupTargets, detectHosts, parseHosts } from "../scripts/setup.ts"
 import { handle } from "../src/hook.ts"
 import { currentView, readBoard, StatusLog, statusPath } from "../src/hosts/board.ts"
 import { respond, statusTree } from "../src/status-server.ts"
-import { statusLine } from "../src/statusline.ts"
+import { renderStatusInput, statusLine } from "../src/statusline.ts"
 import { oneLine, type Status } from "../src/status.ts"
 import { textWidth } from "../src/view.ts"
 
@@ -366,4 +367,88 @@ test("版の表記は、package.json・プラグイン・表示のサーバー�
   assert.equal(await read(".claude-plugin/plugin.json"), version)
   assert.equal(await read(".antigravity-plugin/plugin.json"), version)
   assert.equal(((await respond({ id: 1, method: "initialize", params: {} })) as any).result.serverInfo.version, version)
+})
+
+test("Antigravity CLIの表示は、stack_with_default を付けて登録・入れ替え・削除でき、他設定を壊さない", () => {
+  const short = (path: string) => ({ "C:\\Program Files\\nodejs": "C:\\PROGRA~1\\nodejs" })[path]
+  const cmd = agyCommand("C:\\Program Files\\nodejs\\node.exe", "C:\\p\\src\\statusline.ts", "win32", short)
+  assert.equal(cmd, "C:/PROGRA~1/nodejs/node.exe C:/p/src/statusline.ts agy agent-safety-plugin")
+  const first = changeAgyStatus('{\n  "model": "Gemini 4 Neon (High)"\n}\n', cmd)
+  assert.equal(first.kept, false)
+  const parsed = JSON.parse(first.text)
+  assert.equal(parsed.model, "Gemini 4 Neon (High)")
+  assert.deepEqual(parsed.statusLine, { type: "command", command: cmd, enabled: true, stack_with_default: true })
+  assert.equal(changeAgyStatus(first.text, cmd).text, first.text)
+  const updated = changeAgyStatus(first.text, "node /new/src/statusline.ts agy agent-safety-plugin")
+  assert.equal(JSON.parse(updated.text).statusLine.command, "node /new/src/statusline.ts agy agent-safety-plugin")
+  const removed = changeAgyStatus(updated.text, undefined)
+  assert.equal(JSON.parse(removed.text).statusLine, undefined)
+  // ほかのステータス行は上書きしない。
+  const custom = JSON.stringify({ statusLine: { type: "command", command: "~/.gemini/custom.sh" } })
+  const kept = changeAgyStatus(custom, cmd)
+  assert.equal(kept.kept, true)
+  assert.equal(kept.text, custom)
+})
+
+test("Antigravity CLIの statusLine は、conversation_id・terminal_width・サブエージェントの親ID・起動直後を扱う", async () => {
+  // 起動直後（conversation_id が空）でも「まだ審査なし」を出す。
+  const empty = await renderStatusInput({ product: "antigravity", conversation_id: "", terminal_width: 120 }, "agy", env)
+  assert.ok(empty && /まだ審査なし/.test(stripVTControlCharacters(empty)))
+
+  // サブエージェントの審査も、rootConversationId の表示に反映される。
+  const config = join(dir, "agy-sub-config.json")
+  await writeFile(config, JSON.stringify({ model: "openrouter/liquid/d1.3-ultra" }))
+  await handle(
+    "agy",
+    {
+      conversationId: "sub-1",
+      rootConversationId: "root-conv",
+      transcriptPath: "",
+      cwd: dir,
+      hookEventName: "PreToolUse",
+      toolCall: { id: "c1", name: "run_command", args: { CommandLine: "git status --short" } },
+    },
+    { configPath: config, env, platform: "linux" },
+  )
+  const shown = await renderStatusInput({ product: "antigravity", conversation_id: "root-conv", terminal_width: 120 }, undefined, env)
+  assert.ok(shown)
+  const plain = stripVTControlCharacters(shown)
+  assert.match(plain, /固定規則: 登録済みの操作/)
+  assert.match(plain, /許可1 拒否0 要確認0/)
+})
+
+test("hooks.ts: agy --status-only は hooks.json に触れず statusLine だけを登録・削除できる", async () => {
+  const script = join(root, "scripts", "hooks.ts")
+  const settings = join(dir, "agy-only", "settings.json")
+  await mkdir(dirname(settings), { recursive: true })
+  await writeFile(settings, JSON.stringify({ colorScheme: "dark" }, null, 2))
+  await run(process.execPath, [script, "agy", "--status-only", "--status-file", settings])
+  const after = JSON.parse(await readFile(settings, "utf8"))
+  assert.equal(after.colorScheme, "dark")
+  assert.equal(after.statusLine.stack_with_default, true)
+  assert.match(after.statusLine.command, /statusline\.ts'? agy agent-safety-plugin$/)
+  await run(process.execPath, [script, "agy", "--status-only", "--status-file", settings, "--remove"])
+  assert.equal(JSON.parse(await readFile(settings, "utf8")).statusLine, undefined)
+})
+
+test("setup.ts: 導入済み環境の検出・--only の検証・控え対象の一覧が正しく動く", async () => {
+  assert.deepEqual(parseHosts("opencode, agy, claude, agy"), ["opencode", "agy", "claude"])
+  assert.throws(() => parseHosts("unknown"), /不明な環境/)
+  assert.throws(() => parseHosts(""), /少なくとも1つ/)
+
+  const fakeHome = join(dir, "setup-home")
+  await mkdir(join(fakeHome, ".config", "opencode"), { recursive: true })
+  await mkdir(join(fakeHome, ".claude"), { recursive: true })
+  await mkdir(join(fakeHome, ".gemini", "antigravity-cli"), { recursive: true })
+  await writeFile(
+    join(fakeHome, ".config", "opencode", "opencode.json"),
+    JSON.stringify({ plugins: [{ package: "../agent-safety-plugin/2.5.0", options: { model: "p/m" } }] }),
+  )
+  const fakeEnv = { HOME: fakeHome, USERPROFILE: fakeHome }
+  assert.deepEqual(await detectHosts(fakeEnv), ["opencode", "claude", "agy"])
+  const targets = backupTargets(["opencode", "claude", "codex", "agy"], fakeEnv)
+  assert.ok(targets.some((p) => p.endsWith("opencode.json")))
+  assert.ok(targets.some((p) => p.includes(".claude") && p.endsWith("settings.json")))
+  assert.ok(targets.some((p) => p.includes(".codex") && p.endsWith("config.toml")))
+  assert.ok(targets.some((p) => p.includes("antigravity-cli") && p.endsWith("settings.json")))
 })

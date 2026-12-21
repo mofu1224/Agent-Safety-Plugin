@@ -264,7 +264,17 @@ CLIから規則の出所が通知されないため、Markdownのエージェン
 
 ### 登録
 
-複製したリポジトリで、配置してから登録します。登録先の設定ファイルのほかの内容と書式は残ります。
+導入済みの全環境（OpenCode・Claude Code・Codex CLI・Antigravity CLI）をまとめて配置・設定する場合は、次を実行します。変更前に自動で設定の控えを取り、各環境のフック・権限設定・審査状況の表示を一括で更新します。
+
+```sh
+npm run setup
+```
+
+- `--only opencode,claude,codex,agy` で対象を絞れます。
+- `--agy-mode hooks` を付けると、Antigravity CLI で `agy plugin install` の代わりに `~/.gemini/config/hooks.json` へ登録します。
+- `--no-status` で表示登録を省き、`--no-backup` で控えを省けます。
+
+個別に配置・登録する場合は、次を実行します。登録先の設定ファイルのほかの内容と書式は残ります。
 
 ```sh
 npm run deploy
@@ -275,8 +285,8 @@ npm run hooks -- agy --package <配置先>
 
 - Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。
 - Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
-- Antigravity CLIは `~/.gemini/config/hooks.json`（`GEMINI_CONFIG_DIR` があればその下）の `agent-safety-plugin` の `PreToolUse` に登録します。また、`agy plugin install <配置先>`（またはリポジトリURL）でプラグインとしても入れられます。登録のスクリプトとプラグインの両方を使うと、同じ操作を2回審査します。
-- 同時に、[審査の状態の表示](#審査の状態の表示)も登録します。要らないときは `--no-status` を付けます。
+- Antigravity CLIは `~/.gemini/config/hooks.json`（`GEMINI_CONFIG_DIR` があればその下）の `agent-safety-plugin` の `PreToolUse` と、`~/.gemini/antigravity-cli/settings.json` の `statusLine` に登録します。`agy plugin install <配置先>` でプラグインとして入れた場合は、`npm run hooks -- agy --status-only --package <配置先>` で表示だけを登録できます（`hooks.json` とプラグインの両方を入れると、同じ操作を2回審査します）。
+- 同時に、[審査の状態の表示](#審査の状態の表示)も登録します。要らないときは `--no-status` を付けます。表示だけを登録・削除するときは `--status-only` を付けます。
 - `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` でフックの登録先を、`--status-file <設定ファイル>` で表示の登録先を変えられます。`--remove` で外します。`--file` だけを指定したCodexでは、表示は登録しません。
 - 登録し直しても、登録したフックの `matcher` に自分で足したツールは残ります（新しい版で増えたツールは足されます）。`*` や空にしたときは、そのまま残します。
 - Windowsでは、フックの起動の1行に引用符を使いません。Codexはフックを利用者のシェル（PowerShellなど）で起動し、引用符で始まる1行はコマンドとして動かず、審査されないまま実行されるためです。空白や記号を含むフォルダは 8.3 形式の短い名前に直し、短い名前が無効なドライブでは登録を止めます。そのときは空白や記号の無いパスに配置してください。
@@ -306,11 +316,11 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 ✓ 許可 安全と判断 812ms  npm publish --dry-run                許可12 拒否1 要確認0
 ```
 
-| | Claude Code | Codex CLI |
-| --- | --- | --- |
-| しくみ | `~/.claude/settings.json` の `statusLine` | `~/.codex/config.toml` の `[tui] status_line_provider` と、表示用のMCPサーバー `agent-safety-status`（0.178.0で動作を確認） |
-| 更新 | 約1秒ごとと、会話が進んだとき | 約1秒ごと |
-| 標準の表示 | 残る（一部の操作のヒントは消える） | 置き換わるため、1行目に選んである項目を出し直す |
+| | Claude Code | Codex CLI | Antigravity CLI (`agy`) |
+| --- | --- | --- | --- |
+| しくみ | `~/.claude/settings.json` の `statusLine` | `~/.codex/config.toml` の `[tui] status_line_provider` と、表示用のMCPサーバー `agent-safety-status`（0.178.0で動作を確認） | `~/.gemini/antigravity-cli/settings.json` の `statusLine`（`stack_with_default: true`） |
+| 更新 | 約1秒ごとと、会話が進んだとき | 約1秒ごと | 状態が変わったとき（最大300ms間隔） |
+| 標準の表示 | 残る（一部の操作のヒントは消える） | 置き換わるため、1行目に選んである項目を出し直す | 残る（標準のステータス行の下に1行追加） |
 
 - すでにほかの `statusLine` や `status_line_provider` を設定していると、上書きせず、フックだけを登録します。
 - 更新が約1秒ごとなので、短い審査では「審査中」が出ないまま結果になることがあります。審査している間は、各CLIもフックの実行中の表示を出します。

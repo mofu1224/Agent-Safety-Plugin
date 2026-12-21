@@ -86,7 +86,9 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
   }
   const event = input.hook_event_name
   const start = performance.now()
-  const log = new StatusLog(statusPath(host, input.session_id, env))
+  // Antigravity CLIのサブエージェントの審査も、元の会話の表示に出す。
+  const displaySession = host === "agy" ? (input.root_session_id ?? input.session_id) : input.session_id
+  const log = new StatusLog(statusPath(host, displaySession, env))
   let base: Pick<Status, "id" | "sessionID" | "action" | "command" | "mode"> | undefined
   const notify = (state: Status["state"], reason: string, source: Status["source"], extra: Partial<Recorded> = {}) => {
     if (base)

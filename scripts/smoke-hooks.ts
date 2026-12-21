@@ -118,10 +118,11 @@ function invoke(host: Host, configPath: string, input: object, shell: "cmd" | "p
   )
 }
 
-/** 表示の入口（Claude Codeの statusLine、Codexの表示用のMCPサーバー）を起動して、出る文を返す。 */
+/** 表示の入口（Claude Code・Antigravity CLIの statusLine、Codexの表示用のMCPサーバー）を起動して、出る文を返す。 */
 function display(host: Host, sessionID: string): Promise<string> {
-  const script = join(installed, "src", host === "claude" ? "statusline.ts" : "status-server.ts")
-  const child = spawn(process.execPath, [script], {
+  const script = join(installed, "src", host === "codex" ? "status-server.ts" : "statusline.ts")
+  const args = host === "agy" ? [script, "agy"] : [script]
+  const child = spawn(process.execPath, args, {
     cwd: work,
     env: { ...process.env, XDG_STATE_HOME: join(root, "state"), COLUMNS: "160" },
     windowsHide: true,
@@ -134,7 +135,13 @@ function display(host: Host, sessionID: string): Promise<string> {
     method: "resources/read",
     params: { uri: "ui://agent-safety-plugin/status", _meta: { "com.openai/codex-statusline-state": { thread: { id: sessionID } } } },
   }
-  child.stdin.end(host === "claude" ? JSON.stringify({ session_id: sessionID }) : `${JSON.stringify(read)}\n`)
+  const payload =
+    host === "claude"
+      ? JSON.stringify({ session_id: sessionID })
+      : host === "agy"
+        ? JSON.stringify({ product: "antigravity", conversation_id: sessionID, session_id: sessionID, terminal_width: 160 })
+        : `${JSON.stringify(read)}\n`
+  child.stdin.end(payload)
   const timer = setTimeout(() => child.kill(), 30_000)
   return new Promise((done) =>
     child.on("close", () => {
@@ -298,6 +305,14 @@ try {
     agy.code === 0 && decision(agy) === "ask" && /審査失敗/.test(reason(agy)),
     agy,
   )
+
+  const agyShown = await display("agy", "smoke")
+  const agyDisplayOk = /許可\d+ 拒否\d+ 要確認\d+/.test(agyShown) && /審査失敗/.test(agyShown) && !/まだ審査なし/.test(agyShown)
+  console.log(`${agyDisplayOk ? "合格" : "不合格"}  Antigravity CLI: 表示の入口が、同じ会話の結果と件数を出す`)
+  if (!agyDisplayOk) {
+    failed++
+    console.log(`  ${agyShown.slice(0, 300)}`)
+  }
 } finally {
   relay.stop()
   await rm(root, { recursive: true, force: true }).catch(() => {})
