@@ -127,6 +127,8 @@ export async function review(
     if (operation.content.length > MAX_COMMAND * MAX_PARTS) return TOO_LONG
     const fixed = applyRules(operation, deps.config.safeCommands)
     if (fixed) return fixed
+    // 中身がまったく無いものは、モデルに尋ねても判断できない（途中まで読めたものは、拒否できるよう尋ねる）。
+    if (!operation.complete && operation.content.trim() === "") return failure("コマンド全文を確認できません")
     onReview?.("approval")
     const { method } = deps.config
     const startedAt = performance.now()

@@ -613,7 +613,12 @@ class Parser {
     const name = this.#take(/^\[([A-Za-z][\w.]*(?:\[\])?)\]/)?.[1] ?? fail()
     if (this.#take(/^::/)) {
       const member = this.#take(/^[A-Za-z]\w*/)?.[0] ?? fail()
-      if (READ_STATIC.test(`${name}::${member}`)) {
+      // 場所を受け取るもの（Exists も UNC の場所なら外へつなぐ）は、場所と分かる値だけ。
+      if (READ_STATIC.test(`${name}::${member}`) || /^(System\.)?IO\.(File|Directory)::Exists$/i.test(`${name}::${member}`)) {
+        if (/::Exists$/i.test(`${name}::${member}`)) {
+          if (this.#char !== "(" || !this.#arguments().every((item) => item.path)) fail()
+          return this.#postfix(TEXT)
+        }
         if (this.#char !== "(" || !this.#arguments().every((item) => item.path)) fail()
         return this.#postfix(/Text$/i.test(member) ? { path: false, text: true, str: true } : TEXT)
       }

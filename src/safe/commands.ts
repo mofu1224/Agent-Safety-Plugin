@@ -49,7 +49,8 @@ const table: readonly (readonly [string, Check])[] = [
   ],
   ["uniq", options("cdiu", ["count"], { positional: 0 })],
   ["tree", options("adfihLIDs", ["du", "dirsfirst", "noreport"])],
-  ["mkdir", all(/^(-p|[^-].*)$/)],
+  // PowerShellの mkdir は New-Item なので、HKCU: などのドライブ（レジストリ）は通さない。
+  ["mkdir", all(/^(-p|(?![A-Za-z]\w+:)[^-].*)$/)],
   ["rg", rg],
   ["jq", jq],
   ["find", find],
@@ -154,6 +155,10 @@ const TRUSTED_TOOL = new RegExp(
   "i",
 )
 
+/** 式の値を受け取っても、場所として開かないコマンド（出力・整形・選択・変換・比較）。 */
+const DYNAMIC_VALUES =
+  /^(write-output|write-host|echo|write|out-string|out-null|out-host|select-object|select|where-object|where|foreach-object|sort-object|sort|measure-object|measure|group-object|group|format-table|ft|format-list|fl|format-wide|fw|format-custom|convertto-json|convertfrom-json|convertto-csv|convertfrom-csv|convertto-html|convertto-xml|convertfrom-stringdata|compare-object|compare|get-date|get-random|get-member|gm|get-unique|join-string|get-process|gps|get-service|gsv)$/i
+
 export function isSafeCommand(tokens: readonly Token[]): boolean {
   const [head, ...args] = tokens
   if (!head || head.dynamic) return false
@@ -182,6 +187,14 @@ export function isSafeCommand(tokens: readonly Token[]): boolean {
   if (name === "git" && args[0]?.value === "-C" && args[1]?.dynamic && args[1].path)
     return isSafeCommand([head, ...args.slice(2)])
   if (args.some(({ dynamic }) => dynamic) && !ACCEPTS_DYNAMIC.test(name)) return false
+  // 場所と分からない式の値（'\' + '\host\x' のように組み立てたUNCなど）は、値をそのまま扱うだけのコマンドにしか渡さない。
+  // 固定の値だけのハッシュ（@{LogName='System'}）は通す。式・\・場所や接続先のキーを含むものは通さない。
+  const plainHash = (value: string) => /^@\{/.test(value) && !/[$()`\\]|path|computer|credential|session|uri/i.test(value)
+  if (
+    args.some(({ dynamic, path, value }) => dynamic && !path && value !== "{block}" && !plainHash(value)) &&
+    !DYNAMIC_VALUES.test(name)
+  )
+    return false
   const check = COMMANDS.get(name) ?? COMMANDS.get(name.replace(/\.exe$/, ""))
   const extra = TOOLS.get(name) ?? TOOLS.get(name.replace(/\.exe$/, ""))
   if (check || extra) return (check?.(args) ?? false) || (extra?.(args) ?? false)

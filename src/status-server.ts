@@ -15,7 +15,7 @@ export const TOOL = "status"
 const URI = "ui://agent-safety-plugin/status"
 const STATE_KEY = "com.openai/codex-statusline-state"
 /** 版。package.json と揃っていることを試験で確かめる。 */
-const VERSION = "2.5.1"
+const VERSION = "2.5.2"
 
 type Env = Readonly<Record<string, string | undefined>>
 const string = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined)

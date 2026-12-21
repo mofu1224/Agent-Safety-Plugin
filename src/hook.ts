@@ -125,7 +125,8 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       return fail(`設定の誤り（${parsed.error}）`)
     }
     const { config } = parsed
-    if (!loaded.ok) return passthrough(host, event)
+    // parsed.ok なら loaded.ok でもある（型を絞るためだけの確かめ。ここで通すことはない）。
+    if (!loaded.ok) return fail("設定を読めません")
     // 審査の対象外の操作は、実行の前には各CLIの通常の流れに任せる。ただし許可の画面を代行できるときは、
     // 人に尋ねる代わりに審査して決める（人に尋ねるのは、審査で決められなかったときだけにする）。
     const targeted = isTarget(config.actions, target)

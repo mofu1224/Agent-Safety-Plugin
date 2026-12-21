@@ -142,25 +142,51 @@ export async function removeDuplicateAgyHooks(env: Env = process.env): Promise<b
   }
 }
 
-/** 現在の配置先（keepTarget）以外の旧版ディレクトリ（<版>-<ハッシュ>）を削除する。 */
+/** 各環境の設定ファイルの本文（読めないものは除く）。旧版を消す前に、まだ使われているかを調べるのに使う。 */
+export async function configTexts(env: Env = process.env): Promise<string[]> {
+  const texts: string[] = []
+  for (const file of backupTargets(ALL_SETUP_HOSTS, env)) {
+    const text = await readFile(file, "utf8").catch(() => undefined)
+    if (text !== undefined) texts.push(text)
+  }
+  return texts
+}
+
+export interface CleanResult {
+  readonly removed: string[]
+  /** 設定がまだ指しているため残したもの。 */
+  readonly inUse: string[]
+}
+
+/**
+ * 現在の配置先（keepTarget）以外の旧版ディレクトリ（<版>-<ハッシュ>）を削除する。
+ * どれかの環境の設定がまだ指している版は消さない（表示の登録だけが更新できなかったときなど、消すと動かなくなる）。
+ */
 export async function cleanOldVersions(
   keepTarget: string,
   env: Env = process.env,
   platform: NodeJS.Platform = process.platform,
-): Promise<string[]> {
+  texts?: readonly string[],
+): Promise<CleanResult> {
   const home = env.HOME || env.USERPROFILE || homedir()
   const base = resolve(env.XDG_DATA_HOME || join(home, ".local", "share"), "agent-safety-plugin")
   const keep = resolve(keepTarget)
   const entries = await readdir(base, { withFileTypes: true }).catch(() => [])
+  const configs = texts ?? (await configTexts(env))
   const removed: string[] = []
+  const inUse: string[] = []
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^\d+\.\d+\.\d+-[0-9a-f]{8,}$/i.test(entry.name)) continue
     const full = join(base, entry.name)
     if (samePath(full, keep, platform)) continue
+    if (configs.some((text) => text.includes(entry.name))) {
+      inUse.push(full)
+      continue
+    }
     await rm(full, { recursive: true, force: true })
     removed.push(full)
   }
-  return removed
+  return { removed, inUse }
 }
 
 /** 状態ディレクトリのバックアップ（backup-YYYYMMDD*）を削除する。exclude があればそれは残す。 */
@@ -205,6 +231,10 @@ async function hasAgyCli(): Promise<boolean> {
     return false
   }
 }
+
+/** 登録の出力に、一部を登録できなかった知らせ（警告）があれば WARN にする。 */
+export const statusOf = (output: string): "OK" | "WARN" =>
+  /登録できませんでした|自動登録できませんでした|^警告:/m.test(output) ? "WARN" : "OK"
 
 async function runNode(root: string, script: string, args: readonly string[]): Promise<string> {
   const { stdout, stderr } = await run(process.execPath, [join(root, "scripts", script), ...args], {
@@ -263,10 +293,10 @@ async function main(): Promise<void> {
       if (host === "opencode") {
         const modeArgs = [values.observe ? "observe" : "enforce", "--package", target, ...(values.adopt ? ["--adopt"] : [])]
         const out = await runNode(root, "mode.ts", modeArgs)
-        results.push({ host, status: "OK", detail: out || "設定完了" })
+        results.push({ host, status: statusOf(out || "設定完了"), detail: out || "設定完了" })
       } else if (host === "claude" || host === "codex") {
         const out = await runNode(root, "hooks.ts", [host, ...commonHookArgs])
-        results.push({ host, status: "OK", detail: out || "登録完了" })
+        results.push({ host, status: statusOf(out || "登録完了"), detail: out || "登録完了" })
       } else {
         // Antigravity CLI（agy）
         const usePlugin = agyMode === "plugin" && (await hasAgyCli())
@@ -288,7 +318,7 @@ async function main(): Promise<void> {
               )
             }
           }
-          results.push({ host, status: "OK", detail: notes.join("\n") })
+          results.push({ host, status: statusOf(notes.join("\n")), detail: notes.join("\n") })
         } else {
           const agyArgs = [
             "agy",
@@ -298,7 +328,7 @@ async function main(): Promise<void> {
             ...(values["no-status"] || values["no-agy-status"] ? ["--no-status"] : []),
           ]
           const out = await runNode(root, "hooks.ts", agyArgs)
-          results.push({ host, status: "OK", detail: out || "登録完了" })
+          results.push({ host, status: statusOf(out || "登録完了"), detail: out || "登録完了" })
         }
       }
     } catch (error) {
@@ -317,8 +347,9 @@ async function main(): Promise<void> {
     return
   }
   if (values.clean) {
-    const removed = await cleanOldVersions(target)
+    const { removed, inUse } = await cleanOldVersions(target)
     console.log(removed.length > 0 ? `旧版を削除しました: ${removed.length}件` : "削除対象の旧版はありませんでした")
+    for (const path of inUse) console.warn(`設定がまだ使っているため、旧版を残しました: ${path}`)
   }
   if (values["clean-backups"]) {
     const removed = await cleanBackups(process.env, backed)
