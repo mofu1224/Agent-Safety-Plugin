@@ -273,6 +273,7 @@ npm run setup
 - `--only opencode,claude,codex,agy` で対象を絞れます。
 - `--agy-mode hooks` を付けると、Antigravity CLI で `agy plugin install` の代わりに `~/.gemini/config/hooks.json` へ登録します。
 - `--no-status` で表示登録を省き、`--no-backup` で控えを省けます。
+- `--clean` で旧版の配置先ディレクトリを削除し、`--clean-backups` で古い設定の控えを削除できます（全環境の更新が成功したときのみ実行します）。
 
 個別に配置・登録する場合は、次を実行します。登録先の設定ファイルのほかの内容と書式は残ります。
 
@@ -344,7 +345,7 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 
 - 実行の前に審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。Antigravity CLIでは `run_command`・`write_file`・`edit_file`・`call_mcp_tool`（`<ServerName>_<ToolName>` にそろえる）・`mcp_*`・`list_resources`・`read_resource`・`read_url`・`browser_*` です（作業場所の中の通常の編集はモデルを通さずに自動承認し、保護するファイルや作業場所の外の編集・既定で確認になるMCPやWeb操作はモデルで審査します）。ほかのツールを実行の前にも審査するときは、`actions` と、登録した `PreToolUse` のフックの `matcher` の両方に足してください（許可の画面の前は、[次の節](#人に尋ねる場面を減らす)のとおり全部を審査します）。
 - 承認として読むのは、会話記録（`transcript_path` / `transcriptPath`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を、Antigravity CLIは `rootConversationId` の会話記録を読みます。Codexの `request_user_input` やAntigravity CLIの `ask_question` への回答は読みません。CLIが発言の形で差し込む知らせ（バックグラウンドの作業の結果の `<task-notification>` など）は、ユーザーの発言として読みません。どの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
-- 会話記録（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-cli/brain`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME`・`GEMINI_CONFIG_DIR` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
+- 会話記録（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-cli/brain/*/.system_generated`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME`・`GEMINI_CONFIG_DIR` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
 - フック1回にかかる時間は、固定規則で決まるものが約0.15秒、モデルの審査が要るものが約1秒です（Windows、`liquid/d1.3-ultra` での実測）。
 - `observe` でも、審査が終わるまでツールの実行を待たせます。
 - 監査記録には、呼び出し元を `host` として残します。

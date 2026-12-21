@@ -89,7 +89,8 @@ export function changeAgyStatus(original: string, command: string | undefined): 
   const settings: unknown = parseJson(text, errors, { allowTrailingComma: true })
   if (errors.length > 0 || !isRecord(settings)) throw new Error("設定ファイルを読めません（JSON・JSONCの誤り）")
   const current = settings.statusLine
-  const ours = new RegExp(`statusline\\.ts'? agy ${MARK}$`).test(String(record(current).command))
+  const currentCommand = typeof current === "string" ? current : record(current).command
+  const ours = new RegExp(`statusline\\.ts'? agy ${MARK}$`).test(String(currentCommand))
   if (current !== undefined && !ours) return { text: original, kept: command !== undefined }
   if (command === undefined && current === undefined) return { text: original, kept: false }
   const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "

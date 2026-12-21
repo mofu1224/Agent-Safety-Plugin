@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
+import { deployedAgyHooks } from "../scripts/deploy.ts"
 import {
   AGY_HOOK_NAME,
   AGY_MATCHER,
@@ -242,6 +243,17 @@ test("Antigravity CLIのプラグインの hooks.json は、登録のスクリ�
   assert.equal(group.hooks[0].type, "command")
   assert.equal(group.hooks[0].command, "node ./src/hook.ts agy")
   assert.equal(group.hooks[0].timeout, (entries[0]?.handler as { timeout: number }).timeout)
+})
+
+test("Antigravity CLIの配置用 hooks.json は、最小のPATHでも動くよう node の実パスへ書き換える", async () => {
+  const raw = await readFile(join(import.meta.dirname, "..", "hooks.json"), "utf8")
+  const mac = JSON.parse(deployedAgyHooks(raw, "/opt/homebrew/opt/node/bin/node", "darwin"))
+  assert.equal(mac[AGY_HOOK_NAME].PreToolUse[0].matcher, AGY_MATCHER)
+  assert.equal(mac[AGY_HOOK_NAME].PreToolUse[0].hooks[0].command, "/opt/homebrew/opt/node/bin/node ./src/hook.ts agy")
+
+  const short = (path: string) => ({ "C:\\Program Files\\nodejs": "C:\\PROGRA~1\\nodejs" })[path]
+  const win = JSON.parse(deployedAgyHooks(raw, "C:\\Program Files\\nodejs\\node.exe", "win32", short))
+  assert.equal(win[AGY_HOOK_NAME].PreToolUse[0].hooks[0].command, "C:/PROGRA~1/nodejs/node.exe ./src/hook.ts agy")
 })
 
 test("Claude Codeの許可の画面の前の matcher は、人とのやりとりの道具だけを除く", () => {

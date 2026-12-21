@@ -5,22 +5,26 @@
  * 使い方:
  *   npm run setup [-- --package <配置先>] [--only opencode,claude,codex,agy]
  *                 [--agy-mode plugin|hooks] [--config <審査の設定ファイル>]
- *                 [--no-status] [--no-agy-status] [--no-backup] [--observe] [--adopt] [--skip-check]
+ *                 [--no-status] [--no-agy-status] [--no-backup]
+ *                 [--clean] [--clean-backups] [--observe] [--adopt] [--skip-check]
  */
 import { execFile } from "node:child_process"
-import { copyFile, mkdir, readFile, stat } from "node:fs/promises"
+import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { parseArgs, promisify } from "node:util"
 import { auditPath } from "../src/audit.ts"
 import { isMain } from "../src/hosts/main.ts"
-import { hasPlugin } from "./settings.ts"
+import { changeAgyHooks, hasPlugin } from "./settings.ts"
 
 const run = promisify(execFile)
 
 export type SetupHost = "opencode" | "claude" | "codex" | "agy"
 export const ALL_SETUP_HOSTS: readonly SetupHost[] = ["opencode", "claude", "codex", "agy"]
 type Env = Readonly<Record<string, string | undefined>>
+
+const samePath = (a: string, b: string, platform: NodeJS.Platform = process.platform) =>
+  platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b
 
 /** --only の指定を検証して配列にする。 */
 export function parseHosts(spec: string | undefined): SetupHost[] | undefined {
@@ -111,12 +115,83 @@ async function backupConfigs(hosts: readonly SetupHost[], env: Env = process.env
   return copied > 0 ? folder : undefined
 }
 
+/** プラグイン導入時に重複しやすい ~/.gemini/config/hooks.json の登録を外す。読めない・書けない環境では黙って抜ける。 */
+export async function removeDuplicateAgyHooks(env: Env = process.env): Promise<boolean> {
+  const home = env.HOME || env.USERPROFILE || homedir()
+  const file = resolve(env.GEMINI_CONFIG_DIR || join(home, ".gemini", "config"), "hooks.json")
+  const path = await realpath(file).catch(() => file)
+  const text = await readFile(path, "utf8").catch(() => undefined)
+  if (text === undefined) return false
+  let next: string
+  try {
+    next = changeAgyHooks(text, [])
+  } catch {
+    return false
+  }
+  if (next === text) return false
+  const out = next === "" || next.endsWith("\n") ? next : `${next}\n`
+  const temporary = `${path}.${process.pid}.tmp`
+  try {
+    const mode = (await stat(path).catch(() => undefined))?.mode
+    await writeFile(temporary, out, mode === undefined ? {} : { mode })
+    await rename(temporary, path)
+    return true
+  } catch {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    return false
+  }
+}
+
+/** 現在の配置先（keepTarget）以外の旧版ディレクトリ（<版>-<ハッシュ>）を削除する。 */
+export async function cleanOldVersions(
+  keepTarget: string,
+  env: Env = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
+  const home = env.HOME || env.USERPROFILE || homedir()
+  const base = resolve(env.XDG_DATA_HOME || join(home, ".local", "share"), "agent-safety-plugin")
+  const keep = resolve(keepTarget)
+  const entries = await readdir(base, { withFileTypes: true }).catch(() => [])
+  const removed: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^\d+\.\d+\.\d+-[0-9a-f]{8,}$/i.test(entry.name)) continue
+    const full = join(base, entry.name)
+    if (samePath(full, keep, platform)) continue
+    await rm(full, { recursive: true, force: true })
+    removed.push(full)
+  }
+  return removed
+}
+
+/** 状態ディレクトリのバックアップ（backup-YYYYMMDD*）を削除する。exclude があればそれは残す。 */
+export async function cleanBackups(
+  env: Env = process.env,
+  exclude?: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
+  const stateDir = dirname(auditPath(env))
+  const keep = exclude ? resolve(exclude) : undefined
+  const entries = await readdir(stateDir, { withFileTypes: true }).catch(() => [])
+  const removed: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^backup-\d{8}(?:-[\w.-]+)?$/i.test(entry.name)) continue
+    const full = join(stateDir, entry.name)
+    if (keep && samePath(full, keep, platform)) continue
+    await rm(full, { recursive: true, force: true })
+    removed.push(full)
+  }
+  return removed
+}
+
 async function deployPackage(root: string, skipCheck: boolean): Promise<string> {
   if (!skipCheck) {
-    const npm = process.platform === "win32" ? "npm.cmd" : "npm"
-    await run(npm, ["run", "check"], { cwd: root, shell: process.platform === "win32" })
+    await run(process.execPath, [join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit"], {
+      cwd: root,
+      windowsHide: true,
+    })
+    await run(process.execPath, ["--test", "test/**/*.test.ts"], { cwd: root, windowsHide: true })
   }
-  const { stdout } = await run(process.execPath, [join(root, "scripts", "deploy.ts")], { cwd: root })
+  const { stdout } = await run(process.execPath, [join(root, "scripts", "deploy.ts")], { cwd: root, windowsHide: true })
   const match = /^配置(?:済みです|しました):\s*(.+)$/m.exec(stdout)
   if (!match?.[1]) throw new Error("配置先のパスを deploy.ts の出力から取得できませんでした")
   return match[1].trim()
@@ -149,6 +224,8 @@ async function main(): Promise<void> {
       "no-status": { type: "boolean", default: false },
       "no-agy-status": { type: "boolean", default: false },
       "no-backup": { type: "boolean", default: false },
+      clean: { type: "boolean", default: false },
+      "clean-backups": { type: "boolean", default: false },
       observe: { type: "boolean", default: false },
       adopt: { type: "boolean", default: false },
       "skip-check": { type: "boolean", default: false },
@@ -168,10 +245,8 @@ async function main(): Promise<void> {
   const target = values.package ? resolve(values.package) : await deployPackage(root, values["skip-check"])
   console.log(`配置先: ${target}`)
 
-  if (!values["no-backup"]) {
-    const backed = await backupConfigs(selected)
-    if (backed) console.log(`設定の控え: ${backed}`)
-  }
+  const backed = values["no-backup"] ? undefined : await backupConfigs(selected)
+  if (backed) console.log(`設定の控え: ${backed}`)
 
   const commonHookArgs = [
     "--package",
@@ -200,6 +275,7 @@ async function main(): Promise<void> {
             windowsHide: true,
           })
           const notes = [stdout.trim()].filter(Boolean)
+          if (await removeDuplicateAgyHooks()) notes.push("重複していた hooks.json の登録を外しました")
           if (!values["no-status"] && !values["no-agy-status"]) {
             try {
               const st = await runNode(root, "hooks.ts", ["agy", "--status-only", "--package", target])
@@ -236,7 +312,18 @@ async function main(): Promise<void> {
     console.log(`[${item.status}] ${item.host}`)
     for (const line of item.detail.split("\n")) if (line.trim() !== "") console.log(`  ${line}`)
   }
-  if (failures > 0) process.exitCode = 1
+  if (failures > 0) {
+    process.exitCode = 1
+    return
+  }
+  if (values.clean) {
+    const removed = await cleanOldVersions(target)
+    console.log(removed.length > 0 ? `旧版を削除しました: ${removed.length}件` : "削除対象の旧版はありませんでした")
+  }
+  if (values["clean-backups"]) {
+    const removed = await cleanBackups(process.env, backed)
+    console.log(removed.length > 0 ? `控えを削除しました: ${removed.length}件` : "削除対象の控えはありませんでした")
+  }
 }
 
 if (isMain(import.meta.url)) {
