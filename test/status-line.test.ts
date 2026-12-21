@@ -7,7 +7,7 @@ import { after, before, test } from "node:test"
 import { promisify, stripVTControlCharacters } from "node:util"
 import { parse } from "smol-toml"
 import { agyCommand, changeAgyStatus, changeClaudeStatus, changeCodexStatus, claudeCommand, CODEX_SERVER } from "../scripts/status-line.ts"
-import { backupTargets, detectHosts, parseHosts } from "../scripts/setup.ts"
+import { backupTargets, cleanBackups, cleanOldVersions, detectHosts, parseHosts, removeDuplicateAgyHooks } from "../scripts/setup.ts"
 import { handle } from "../src/hook.ts"
 import { currentView, readBoard, StatusLog, statusPath } from "../src/hosts/board.ts"
 import { respond, statusTree } from "../src/status-server.ts"
@@ -383,11 +383,22 @@ test("Antigravity CLIの表示は、stack_with_default を付けて登録・入�
   assert.equal(JSON.parse(updated.text).statusLine.command, "node /new/src/statusline.ts agy agent-safety-plugin")
   const removed = changeAgyStatus(updated.text, undefined)
   assert.equal(JSON.parse(removed.text).statusLine, undefined)
-  // ほかのステータス行は上書きしない。
-  const custom = JSON.stringify({ statusLine: { type: "command", command: "~/.gemini/custom.sh" } })
-  const kept = changeAgyStatus(custom, cmd)
-  assert.equal(kept.kept, true)
-  assert.equal(kept.text, custom)
+  // 文字列形式の自プラグイン statusLine も認識して置き換え・削除できる。
+  const strOurs = JSON.stringify({ statusLine: "node /old/src/statusline.ts agy agent-safety-plugin" })
+  const replaced = changeAgyStatus(strOurs, cmd)
+  assert.equal(replaced.kept, false)
+  assert.deepEqual(JSON.parse(replaced.text).statusLine, { type: "command", command: cmd, enabled: true, stack_with_default: true })
+  assert.equal(JSON.parse(changeAgyStatus(strOurs, undefined).text).statusLine, undefined)
+
+  // ほかのステータス行は上書きしない（オブジェクト形式・文字列形式とも）。
+  for (const custom of [
+    JSON.stringify({ statusLine: { type: "command", command: "~/.gemini/custom.sh" } }),
+    JSON.stringify({ statusLine: "~/.gemini/custom.sh" }),
+  ]) {
+    const kept = changeAgyStatus(custom, cmd)
+    assert.equal(kept.kept, true)
+    assert.equal(kept.text, custom)
+  }
 })
 
 test("Antigravity CLIの statusLine は、conversation_id・terminal_width・サブエージェントの親ID・起動直後を扱う", async () => {
@@ -451,4 +462,41 @@ test("setup.ts: 導入済み環境の検出・--only の検証・控え対象の
   assert.ok(targets.some((p) => p.includes(".claude") && p.endsWith("settings.json")))
   assert.ok(targets.some((p) => p.includes(".codex") && p.endsWith("config.toml")))
   assert.ok(targets.some((p) => p.includes("antigravity-cli") && p.endsWith("settings.json")))
+
+  // 重複 hooks.json の除去・旧版削除・バックアップ削除。
+  const geminiCfg = join(fakeHome, ".gemini", "config")
+  await mkdir(geminiCfg, { recursive: true })
+  await writeFile(
+    join(geminiCfg, "hooks.json"),
+    JSON.stringify({
+      "agent-safety-plugin": { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "node x" }] }] },
+      "other-hook": { Stop: [{ type: "command", command: "echo hi" }] },
+    }),
+  )
+  assert.equal(await removeDuplicateAgyHooks(fakeEnv), true)
+  assert.equal(await removeDuplicateAgyHooks(fakeEnv), false)
+  const hooksAfter = JSON.parse(await readFile(join(geminiCfg, "hooks.json"), "utf8"))
+  assert.equal(hooksAfter["agent-safety-plugin"], undefined)
+  assert.ok(hooksAfter["other-hook"])
+
+  const shareBase = join(dir, "clean-share", "agent-safety-plugin")
+  const keepDir = join(shareBase, "2.5.1-a1b2c3d4")
+  const oldDir = join(shareBase, "2.5.0-14e10c7b")
+  const unrelatedDir = join(shareBase, "custom-notes")
+  for (const folder of [keepDir, oldDir, unrelatedDir]) await mkdir(folder, { recursive: true })
+  const cleanedVersions = await cleanOldVersions(keepDir, { ...fakeEnv, XDG_DATA_HOME: join(dir, "clean-share") })
+  assert.deepEqual(cleanedVersions, [oldDir])
+  assert.deepEqual((await readdir(shareBase)).sort(), ["2.5.1-a1b2c3d4", "custom-notes"])
+
+  const stateBase = join(dir, "clean-state", "agent-safety-plugin")
+  const oldBackup = join(stateBase, "backup-20261219-2.3.2")
+  const newBackup = join(stateBase, "backup-20261221-150000")
+  const statusDir = join(stateBase, "status")
+  for (const folder of [oldBackup, newBackup, statusDir]) await mkdir(folder, { recursive: true })
+  const cleanedBackups = await cleanBackups({ ...fakeEnv, XDG_STATE_HOME: join(dir, "clean-state") }, newBackup)
+  assert.deepEqual(cleanedBackups, [oldBackup])
+  assert.deepEqual((await readdir(stateBase)).sort(), ["backup-20261221-150000", "status"])
+  const cleanedAll = await cleanBackups({ ...fakeEnv, XDG_STATE_HOME: join(dir, "clean-state") })
+  assert.deepEqual(cleanedAll, [newBackup])
+  assert.deepEqual(await readdir(stateBase), ["status"])
 })

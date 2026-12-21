@@ -676,11 +676,17 @@ test("Antigravity CLI: 入力の変換（シェル・ファイル編集・MCP）
     "C:\\Users\\u\\.gemini\\config\\plugins\\agent-safety-plugin\\hooks.json",
     "/home/u/.gemini/antigravity-cli/settings.json",
     "/home/u/.gemini/antigravity-cli/brain/abc/.system_generated/logs/transcript.jsonl",
+    "/home/u/.gemini/antigravity-cli/brain/abc/transcript_full.jsonl",
     "/work/.agents/hooks.json",
     "/work/.antigravity-plugin/plugin.json",
     "/work/agent-safety-plugin/hooks.json",
   ])
     assert.ok(isProtectedPath(path), path)
+  for (const path of [
+    "/home/u/.gemini/antigravity-cli/brain/abc/scratch/note.md",
+    "C:\\Users\\u\\.gemini\\antigravity-cli\\brain\\abc\\plan.md",
+  ])
+    assert.ok(!isProtectedPath(path), path)
 })
 
 test("Antigravity CLI: 会話記録から USER_EXPLICIT の発言とモデルの返答だけを読み、サブエージェントは親をたどる", async () => {
