@@ -276,8 +276,8 @@ test("固定規則: 禁止の判定は、長い入力でも時間が比例する
     applyRules(shell(text, "posix"))
     applyRules({ ...shell(text, "posix"), segments: commandFragments(text) })
     const elapsed = performance.now() - start
-    // 長さの2乗なら数十秒かかる長さ。遅い実行環境（CI）でも余裕を持たせる。
-    assert.ok(elapsed < 3000, `${text.slice(0, 20)}… ${elapsed.toFixed(0)}ms`)
+    // 長さの2乗なら数十秒かかる長さ。遅い実行環境（CIのIntel Mac）でも余裕を持たせる。
+    assert.ok(elapsed < 10_000, `${text.slice(0, 20)}… ${elapsed.toFixed(0)}ms`)
   }
   // 通常の長さでは、前置きの奥のコマンドまで見る。
   assert.equal(applyRules(shell(`env ${"env ".repeat(20)}rm -rf /`, "posix"))?.effect, "deny")

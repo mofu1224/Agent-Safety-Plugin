@@ -1,14 +1,14 @@
 ---
 type: README
 title: "Agent-Safety-Plugin"
-description: OpenCode・Claude Code・Codex CLIのコマンド実行を、任意のモデルで審査するプラグインの使い方。
+description: OpenCode・Claude Code・Codex CLI・Antigravity CLIのコマンド実行を、任意のモデルで審査するプラグインの使い方。
 ---
 
 # Agent-Safety-Plugin
 
 OpenCode V2がコマンドを実行する前に、選んだモデルで安全性を審査するプラグインです。OpenCodeで使えるモデルなら、どのAPIのものでも使えます。
 
-Claude CodeとCodex CLIでも、フックとして同じ審査を使えます。[Claude Code・Codex CLIで使う](#claude-codecodex-cliで使う)を参照してください。
+Claude Code・Codex CLI・Antigravity CLI（`agy`）でも、フックとして同じ審査を使えます。[Claude Code・Codex CLI・Antigravity CLIで使う](#claude-codecodex-cliantigravity-cliで使う)を参照してください。
 
 ## 仕組み
 
@@ -225,14 +225,14 @@ CLIから規則の出所が通知されないため、Markdownのエージェン
 
 トークン、パスワード、秘密鍵、メールアドレス、ユーザーフォルダ名は、形式から判別できる範囲で伏せます。すべての秘密情報を検出できるわけではありません。それ以外のエージェントの発言とツールの出力は送りません。
 
-## Claude Code・Codex CLIで使う
+## Claude Code・Codex CLI・Antigravity CLIで使う
 
 ツールを実行する前のフック（`PreToolUse`）から `src/hook.ts` を呼び、OpenCodeと同じ固定規則と2段の審査を行います。OpenCodeは使わず、審査モデルのAPIを直接呼びます。
 
 ### 必要なもの
 
 - Node.js 24以降（`node` を起動できること）
-- Claude Code 2.1.295以降（2.1.325で動作を確認）か、フックに対応したCodex CLI（0.178.0で動作を確認）
+- Claude Code 2.1.295以降（2.1.325で動作を確認）、フックに対応したCodex CLI（0.178.0で動作を確認）、または Antigravity CLI（`agy` 1.6.0で動作を確認）
 - 審査モデルのAPIの鍵（環境変数に入れる）
 
 ### 設定
@@ -270,10 +270,12 @@ CLIから規則の出所が通知されないため、Markdownのエージェン
 npm run deploy
 npm run hooks -- claude --package <配置先>
 npm run hooks -- codex --package <配置先>
+npm run hooks -- agy --package <配置先>
 ```
 
 - Claude Codeは `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。
 - Codexは `~/.codex/hooks.json`（`CODEX_HOME` があればその下）の `PreToolUse` と `PermissionRequest` に登録します。登録後、Codexで `/hooks` を開いて信頼してください。信頼するまで動きません。
+- Antigravity CLIは `~/.gemini/config/hooks.json`（`GEMINI_CONFIG_DIR` があればその下）の `agent-safety-plugin` の `PreToolUse` に登録します。また、`agy plugin install <配置先>`（またはリポジトリURL）でプラグインとしても入れられます。登録のスクリプトとプラグインの両方を使うと、同じ操作を2回審査します。
 - 同時に、[審査の状態の表示](#審査の状態の表示)も登録します。要らないときは `--no-status` を付けます。
 - `--config <設定ファイル>` で審査の設定の場所を、`--file <設定ファイル>` でフックの登録先を、`--status-file <設定ファイル>` で表示の登録先を変えられます。`--remove` で外します。`--file` だけを指定したCodexでは、表示は登録しません。
 - 登録し直しても、登録したフックの `matcher` に自分で足したツールは残ります（新しい版で増えたツールは足されます）。`*` や空にしたときは、そのまま残します。
@@ -323,16 +325,16 @@ Claude Codeは、プラグインとしても入れられます。登録のスク
 
 ### OpenCodeとの違い
 
-| 状況 | Claude Code | Codex CLI |
-| --- | --- | --- |
-| 許可 | 明示した確認規則があれば通常の流れに任せ、既定の確認は省く | 実行前は通常の流れに任せ、既定の確認は `PermissionRequest` で許可する |
-| 拒否 | 拒否 | 拒否 |
-| 要確認 | 人に確認（`-p` などの非対話では拒否） | 拒否（`PreToolUse` は確認を返せない）。承認の画面の前なら、人に確認 |
-| フックを起動できない、時間切れ | 実行させない（`onFailure: "block"`）。許可の画面の前では、そのまま画面を出す | Codexの仕様で、そのまま実行される |
+| 状況 | Claude Code | Codex CLI | Antigravity CLI (`agy`) |
+| --- | --- | --- | --- |
+| 許可 | 明示した確認規則があれば通常の流れに任せ、既定の確認は省く | 実行前は通常の流れに任せ、既定の確認は `PermissionRequest` で許可する | `auto_approve` を返し、明示した `Deny`・`Ask` 規則を保ったまま既定の確認を省く（`resolveAsk: false` では `allow` を返して通常の確認に任せる） |
+| 拒否 | 拒否 | 拒否 | 拒否（`deny`） |
+| 要確認 | 人に確認（`-p` などの非対話では拒否） | 拒否（`PreToolUse` は確認を返せない）。承認の画面の前なら、人に確認 | 人に確認（`ask`） |
+| フックを起動できない、時間切れ | 実行させない（`onFailure: "block"`）。許可の画面の前では、そのまま画面を出す | Codexの仕様で、そのまま実行される | `agy` の仕様で、そのまま実行される（`src/hook.ts` 内の失敗は終了コード0で `ask` を返す） |
 
-- 実行の前に審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。ほかのツールを実行の前にも審査するときは、`actions` と、登録した `PreToolUse` のフックの `matcher` の両方に足してください（許可の画面の前は、[次の節](#人に尋ねる場面を減らす)のとおり全部を審査します）。
-- 承認として読むのは、会話記録（`transcript_path`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を読みます。Codexの `request_user_input` への回答は読みません。CLIが発言の形で差し込む知らせ（バックグラウンドの作業の結果の `<task-notification>` など）は、ユーザーの発言として読みません。どちらの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
-- 会話記録（`~/.claude/projects`、`~/.codex/sessions`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
+- 実行の前に審査するのは、Claude Codeでは `Bash`・`PowerShell`・`Monitor`、保護するファイルの `Edit`・`Write`・`MultiEdit`・`NotebookEdit`、`actions` に当たるMCPのツール（`mcp__<サーバー>__<ツール>` を `<サーバー>_<ツール>` として照合）です。Codexでは `Bash`・`apply_patch`・MCPのツールです。Antigravity CLIでは `run_command`・`write_file`・`edit_file`・`call_mcp_tool`（`<ServerName>_<ToolName>` にそろえる）・`mcp_*`・`list_resources`・`read_resource`・`read_url`・`browser_*` です（作業場所の中の通常の編集はモデルを通さずに自動承認し、保護するファイルや作業場所の外の編集・既定で確認になるMCPやWeb操作はモデルで審査します）。ほかのツールを実行の前にも審査するときは、`actions` と、登録した `PreToolUse` のフックの `matcher` の両方に足してください（許可の画面の前は、[次の節](#人に尋ねる場面を減らす)のとおり全部を審査します）。
+- 承認として読むのは、会話記録（`transcript_path` / `transcriptPath`）にあるユーザーの発言です。Claude Codeでは `AskUserQuestion` への回答も読みます。サブエージェントの操作では、Claude Codeは元の会話の記録を、Codexは親の会話の記録を、Antigravity CLIは `rootConversationId` の会話記録を読みます。Codexの `request_user_input` やAntigravity CLIの `ask_question` への回答は読みません。CLIが発言の形で差し込む知らせ（バックグラウンドの作業の結果の `<task-notification>` など）は、ユーザーの発言として読みません。どの記録も公開の形式ではなく、CLIの更新で読めなくなると、承認なしとして2段目で判断します。会話の圧縮の前の発言も、記録に残っていれば読みます。
+- 会話記録（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-cli/brain`）は、偽の承認を書き込めないよう保護するファイルとして扱い、編集を審査します。シェルからの書き込みは、ほかのコマンドと同じくモデルが審査します。`CLAUDE_CONFIG_DIR`・`CODEX_HOME`・`GEMINI_CONFIG_DIR` で場所を変えた記録と設定、`--config` で別の場所に置いた審査の設定は、保護の対象になりません。
 - フック1回にかかる時間は、固定規則で決まるものが約0.15秒、モデルの審査が要るものが約1秒です（Windows、`liquid/d1.3-ultra` での実測）。
 - `observe` でも、審査が終わるまでツールの実行を待たせます。
 - 監査記録には、呼び出し元を `host` として残します。

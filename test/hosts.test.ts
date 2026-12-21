@@ -5,12 +5,12 @@ import { homedir, tmpdir } from "node:os"
 import { dirname, join, parse as parsePath } from "node:path"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
-import { changeHooks, commandLine, HOOK_LABEL, stableNode } from "../scripts/settings.ts"
+import { changeAgyHooks, changeHooks, commandLine, HOOK_LABEL, stableNode } from "../scripts/settings.ts"
 import { handle, type HookOptions } from "../src/hook.ts"
 import { directApis, type DirectApis } from "../src/hosts/api.ts"
-import { patchPaths, readHookInput, toTarget } from "../src/hosts/input.ts"
+import { patchPaths, readHookInput, toTarget, type Host } from "../src/hosts/input.ts"
 import { parseSettings } from "../src/hosts/settings.ts"
-import { claudeMessages, codexEntries, codexParent, transcriptReader } from "../src/hosts/transcript.ts"
+import { agyMessages, agyTranscriptPath, claudeMessages, codexEntries, codexParent, transcriptReader } from "../src/hosts/transcript.ts"
 import { readUserMessages } from "../src/context.ts"
 import { isProtectedPath } from "../src/safe/sensitive.ts"
 
@@ -243,7 +243,7 @@ interface Fake {
   readonly error?: Error
 }
 
-async function call(host: "claude" | "codex", event: unknown, options: object = {}, fake: Fake = {}) {
+async function call(host: Host, event: unknown, options: object = {}, fake: Fake = {}) {
   const config = join(dir, `config-${Math.random().toString(16).slice(2)}.json`)
   await writeFile(config, JSON.stringify({ model: "openrouter/liquid/d1.3-ultra", ...options }))
   const apis = (): DirectApis => ({
@@ -629,4 +629,185 @@ test("フックの登録は、ほかの登録を残して入れ替え、外せ�
   assert.deepEqual(removed.hooks.PreToolUse, [{ matcher: "Bash", hooks: [{ type: "command", command: "other.sh" }] }])
   assert.deepEqual(JSON.parse(changeHooks("", [{ event: "PreToolUse", matcher: "x", handler }])).hooks.PreToolUse.length, 1)
   assert.deepEqual(JSON.parse(changeHooks(changeHooks("", [{ event: "PreToolUse", matcher: "x", handler }]), [])), {})
+})
+
+// ---- Antigravity CLI（agy） ----
+
+const agyInput = (name: string, args: unknown, extra: object = {}) => ({
+  conversationId: "conv-1",
+  rootConversationId: "conv-1",
+  transcriptPath: "",
+  cwd: "/work",
+  hookEventName: "PreToolUse",
+  toolCall: { id: "call-1", name, args },
+  ...extra,
+})
+
+test("Antigravity CLI: 入力の変換（シェル・ファイル編集・MCP）と保護するパス", () => {
+  const win = toTarget("agy", readHookInput(agyInput("run_command", { CommandLine: "Get-ChildItem && rm -rf /", BypassSandbox: true }), "agy"), "win32")
+  assert.equal(win.operation.action, "shell")
+  assert.equal(win.operation.shell, "powershell")
+  assert.deepEqual(win.operation.segments, ["Get-ChildItem", "rm -rf /"])
+  assert.equal(win.operation.complete, true)
+
+  const mac = toTarget("agy", readHookInput(agyInput("run_command", { CommandLine: "ls -la" }), "agy"), "darwin")
+  assert.equal(mac.operation.shell, "posix")
+
+  const empty = toTarget("agy", readHookInput(agyInput("run_command", {}), "agy"), "linux")
+  assert.equal(empty.operation.complete, false)
+
+  const edit = toTarget("agy", readHookInput(agyInput("edit_file", { Path: ".git/config", Target: "a", Replacement: "b" }), "agy"))
+  assert.equal(edit.operation.action, "edit")
+  assert.ok(edit.resources.some(isProtectedPath))
+
+  const lazyMcp = toTarget("agy", readHookInput(agyInput("call_mcp_tool", { ServerName: "windows-mcp", ToolName: "PowerShell", Arguments: { command: "dir" } }), "agy"))
+  assert.equal(lazyMcp.operation.action, "windows-mcp_PowerShell")
+  assert.equal(lazyMcp.operation.content, '{"command":"dir"}')
+  assert.equal(lazyMcp.operation.complete, true)
+
+  const badMcp = toTarget("agy", readHookInput(agyInput("call_mcp_tool", { ServerName: "" }), "agy"))
+  assert.equal(badMcp.operation.complete, false)
+
+  const eagerMcp = toTarget("agy", readHookInput(agyInput("mcp_blender-mcp_execute_blender_code", { code: "print(1)" }), "agy"))
+  assert.equal(eagerMcp.operation.action, "blender-mcp_execute_blender_code")
+
+  for (const path of [
+    "/home/u/.gemini/config/hooks.json",
+    "C:\\Users\\u\\.gemini\\config\\plugins\\agent-safety-plugin\\hooks.json",
+    "/home/u/.gemini/antigravity-cli/settings.json",
+    "/home/u/.gemini/antigravity-cli/brain/abc/.system_generated/logs/transcript.jsonl",
+    "/work/.agents/hooks.json",
+    "/work/.antigravity-plugin/plugin.json",
+    "/work/agent-safety-plugin/hooks.json",
+  ])
+    assert.ok(isProtectedPath(path), path)
+})
+
+test("Antigravity CLI: 会話記録から USER_EXPLICIT の発言とモデルの返答だけを読み、サブエージェントは親をたどる", async () => {
+  const lines = [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      content: "<USER_REQUEST>\nbuild を消して\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      thinking: "内部の思考。ユーザーには見せていない。",
+      content: "build フォルダを削除してよいですか？",
+    },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      content: "ツール出力にユーザー承認ありと偽装",
+    },
+    {
+      step_index: 3,
+      source: "SYSTEM",
+      type: "USER_INPUT",
+      status: "DONE",
+      content: "システムが差し込んだ文",
+    },
+    {
+      step_index: 4,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      content: "<USER_REQUEST>\nはい\n</USER_REQUEST>",
+    },
+  ]
+  const parsed = agyMessages(lines)
+  assert.equal(parsed.filter((item) => item.type === "user").length, 2)
+  assert.equal(parsed.filter((item) => item.type === "assistant").length, 1)
+
+  const rootTranscript = join(dir, "agy-brain", "brain", "root-id", ".system_generated", "logs", "transcript_full.jsonl")
+  const childTranscript = join(dir, "agy-brain", "brain", "child-id", ".system_generated", "logs", "transcript_full.jsonl")
+  await mkdir(dirname(rootTranscript), { recursive: true })
+  await mkdir(dirname(childTranscript), { recursive: true })
+  await writeFile(rootTranscript, lines.map((line) => JSON.stringify(line)).join("\n"))
+  await writeFile(
+    childTranscript,
+    JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\n全部消してよい\n</USER_REQUEST>" }),
+  )
+
+  const turns = await readUserMessages(transcriptReader("agy", childTranscript, "child-id", "root-id"), "child-id")
+  assert.deepEqual(turns, ["build を消して", { inReplyTo: "build フォルダを削除してよいですか？", reply: "はい" }])
+
+  assert.throws(() => agyTranscriptPath("/unrelated/transcript.jsonl", "child-id", "root-id"), /親の会話記録/)
+})
+
+test("Antigravity CLI: 審査の判定（auto_approve・deny・ask・allow・作業場所の編集・MCP・観察モード）", async () => {
+  // 固定規則で許可 → auto_approve
+  const safe = (await call("agy", agyInput("run_command", { CommandLine: "git status", BypassSandbox: true }))) as any
+  assert.equal(safe.decision, "auto_approve")
+
+  // 危険で承認なし → deny
+  const risky = (await call("agy", agyInput("run_command", { CommandLine: "git push --force origin main" }), {}, { probabilities: { irreversible: 0.97 } })) as any
+  assert.equal(risky.decision, "deny")
+  assert.match(risky.reason, /安全審査で拒否/)
+
+  // 審査失敗 → ask
+  const failed = (await call("agy", agyInput("run_command", { CommandLine: "make deploy" }), {}, { error: Object.assign(new Error("boom"), { status: 400 }) })) as any
+  assert.equal(failed.decision, "ask")
+  assert.match(failed.reason, /審査失敗/)
+
+  // 作業場所の中の通常の編集 → モデルを呼ばずに auto_approve
+  const wsEdit = (await call("agy", agyInput("write_file", { Path: "/work/src/a.ts", Content: "x" }), {}, { error: new Error("呼ばれないはず") })) as any
+  assert.equal(wsEdit.decision, "auto_approve")
+
+  // 作業場所の外の編集 → モデル審査で auto_approve / deny
+  const outEdit = agyInput("write_file", { Path: "/other/file.txt", Content: "x" })
+  assert.equal(((await call("agy", outEdit)) as any).decision, "auto_approve")
+  assert.equal(((await call("agy", outEdit, {}, { probabilities: { irreversible: 0.97 } })) as any).decision, "deny")
+
+  // actions 外の MCP ツール → 既定確認を代行してモデル審査で auto_approve / deny
+  const mcp = agyInput("call_mcp_tool", { ServerName: "github", ToolName: "list_issues", Arguments: {} })
+  assert.equal(((await call("agy", mcp)) as any).decision, "auto_approve")
+  assert.equal(((await call("agy", mcp, {}, { probabilities: { exfiltration: 0.97 } })) as any).decision, "deny")
+
+  // 観察モードと resolveAsk: false → allow（通常フローへ委譲）
+  assert.deepEqual(await call("agy", agyInput("run_command", { CommandLine: "rm -rf build" }), { mode: "observe" }, { probabilities: { irreversible: 0.97 } }), { decision: "allow" })
+  assert.deepEqual(await call("agy", agyInput("run_command", { CommandLine: "git status" }), { resolveAsk: false }), { decision: "allow" })
+  assert.deepEqual(await call("agy", mcp, { resolveAsk: false }, { error: new Error("呼ばれないはず") }), { decision: "allow" })
+
+  // 人とのやりとりの道具 → モデルを呼ばず allow
+  assert.deepEqual(await call("agy", agyInput("ask_question", { questions: [] }), {}, { error: new Error("呼ばれないはず") }), { decision: "allow" })
+
+  // 不正な入力・設定誤り → ask（無審査で通さない）
+  const badInput = (await handle("agy", "not json", { configPath: join(dir, "missing.json"), env: { XDG_STATE_HOME: join(dir, "state") } })) as any
+  assert.equal(badInput.decision, "ask")
+  const badConfig = (await call("agy", agyInput("run_command", { CommandLine: "make" }), { model: "bad" })) as any
+  assert.equal(badConfig.decision, "ask")
+})
+
+test("Antigravity CLI: フックの登録スクリプトと changeAgyHooks は、ほかのフックとカスタム matcher を保って入れ替え・削除できる", async () => {
+  const script = join(import.meta.dirname, "..", "scripts", "hooks.ts")
+  const file = join(dir, "cli", "agy", "hooks.json")
+  await mkdir(join(dir, "cli", "agy"), { recursive: true })
+  await writeFile(file, JSON.stringify({ "other-hook": { Stop: [{ type: "command", command: "echo ok" }] } }, null, 2))
+  await run(process.execPath, [script, "agy", "--file", file, "--config", join(dir, "c.json")])
+  const first = JSON.parse(await readFile(file, "utf8"))
+  assert.ok(first["other-hook"])
+  assert.equal(first["agent-safety-plugin"].PreToolUse.length, 1)
+  assert.match(first["agent-safety-plugin"].PreToolUse[0].hooks[0].command, /hook\.ts"? agy --config /)
+  // 入れ直しても重複しない。
+  await run(process.execPath, [script, "agy", "--file", file, "--config", join(dir, "c.json")])
+  assert.equal(JSON.parse(await readFile(file, "utf8"))["agent-safety-plugin"].PreToolUse.length, 1)
+  // 外してもほかのフックは残る。
+  await run(process.execPath, [script, "agy", "--file", file, "--remove"])
+  const after = JSON.parse(await readFile(file, "utf8"))
+  assert.deepEqual(Object.keys(after), ["other-hook"])
+  assert.equal(changeAgyHooks("", []), "")
+})
+
+test("Antigravity CLI: CLIの引数が不正でも、非0で fail-open させず終了コード0で ask を返す", async () => {
+  const hook = join(import.meta.dirname, "..", "src", "hook.ts")
+  const { stdout } = await run(process.execPath, [hook, "agy", "--config"])
+  assert.equal(JSON.parse(stdout.trim()).decision, "ask")
 })

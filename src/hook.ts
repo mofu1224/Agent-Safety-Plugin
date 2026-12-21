@@ -1,8 +1,9 @@
 /**
- * Claude Code・Codex CLIのフックの入口。標準入力のJSONを審査し、判定を標準出力へ返す。
+ * Claude Code・Codex CLI・Antigravity CLIのフックの入口。標準入力のJSONを審査し、判定を標準出力へ返す。
  *
  *   node src/hook.ts claude [--config <設定ファイル>]
  *   node src/hook.ts codex  [--config <設定ファイル>]
+ *   node src/hook.ts agy    [--config <設定ファイル>]
  *
  * 審査の中身（固定規則と2段の審査）はOpenCodeのプラグインと同じ。モデルのAPIは直接呼ぶ。
  * どの失敗でも、無審査で通す答えは返さない。
@@ -46,14 +47,16 @@ const isTarget = (actions: readonly string[], target: Target) =>
     target.resources.some((path) => isProtectedEdit(path, target.operation.directory)))
 
 /** 人とのやりとりそのものの道具。許可の画面の前でも、人の代わりに答えない。 */
-const INTERACTIVE: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"])
+const INTERACTIVE: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode", "ask_question", "update_steps"])
 
 /**
- * 許可の画面の前（PermissionRequest）で、審査の対象外の操作も審査して、人に尋ねずに決めるか。
- * 計画を立てている間（plan）は、対象外の操作を各CLIの通常の確認に任せる。
+ * 審査の対象外の操作も審査して、人に尋ねずに決めるか。
+ * Claude Code・Codexは PermissionRequest（計画中を除く）、Antigravity CLIは PreToolUse だけで審査する。
  */
-const answersPrompt = (input: HookInput) =>
-  input.hook_event_name === "PermissionRequest" && !INTERACTIVE.has(input.tool_name) && input.permission_mode !== "plan"
+const answersPrompt = (host: Host, input: HookInput) =>
+  host === "agy"
+    ? input.hook_event_name === "PreToolUse" && !INTERACTIVE.has(input.tool_name)
+    : input.hook_event_name === "PermissionRequest" && !INTERACTIVE.has(input.tool_name) && input.permission_mode !== "plan"
 
 const WORKSPACE_EDIT: Verdict = { effect: "allow", reason: "固定規則: 作業場所の中の編集", source: "rule" }
 
@@ -61,15 +64,24 @@ const WORKSPACE_EDIT: Verdict = { effect: "allow", reason: "固定規則: 作業
 const shown = (host: Host, event: string, effect: Effect): Effect =>
   host === "codex" && event === "PreToolUse" && effect === "ask" ? "deny" : effect
 
+/** 通常の権限の流れに任せるときの応答。Antigravity CLIは空でなく allow を明示して委譲する。 */
+const passthrough = (host: Host, event: string): HookOutput =>
+  host === "agy" ? (event === "PreToolUse" ? { decision: "allow" } : {}) : undefined
+
 /** 1回のフックの呼び出しを処理する。例外は投げない。 */
 export async function handle(host: Host, raw: unknown, options: HookOptions = {}): Promise<HookOutput> {
   const env = options.env ?? process.env
   let input: HookInput
   try {
-    input = readHookInput(raw)
+    input = readHookInput(raw, host)
   } catch (error) {
     // 読めた範囲でイベントを合わせる（違う名前で返すと、CLIに無視されることがある）。
-    const named = isRecord(raw) && raw.hook_event_name === "PermissionRequest" ? "PermissionRequest" : "PreToolUse"
+    const named =
+      host === "agy"
+        ? "PreToolUse"
+        : isRecord(raw) && raw.hook_event_name === "PermissionRequest"
+          ? "PermissionRequest"
+          : "PreToolUse"
     return respond(host, named, "ask", failure(describe(error)).reason)
   }
   const event = input.hook_event_name
@@ -106,20 +118,23 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     const loaded = await loadSettings(options.configPath ?? configPath(env))
     const parsed = loaded.ok ? parseConfig(loaded.settings.options) : ({ ok: false, error: loaded.error } as const)
     if (!parsed.ok) {
-      // 設定の誤りでも、対象の操作は無審査で通さない（許可の画面の前なら、そのまま人に尋ねる）。
-      if (!isTarget(DEFAULT_ACTIONS, target)) return undefined
+      // 設定の誤りでも、対象の操作は無審査で通さない（対象外なら通常の権限の流れに任せる）。
+      if (!isTarget(DEFAULT_ACTIONS, target)) return passthrough(host, event)
       return fail(`設定の誤り（${parsed.error}）`)
     }
     const { config } = parsed
-    if (!loaded.ok) return undefined
-    // 審査の対象外の操作は、実行の前には各CLIの通常の流れに任せる。ただし許可の画面が出る直前なら、
+    if (!loaded.ok) return passthrough(host, event)
+    // 審査の対象外の操作は、実行の前には各CLIの通常の流れに任せる。ただし許可の画面を代行できるときは、
     // 人に尋ねる代わりに審査して決める（人に尋ねるのは、審査で決められなかったときだけにする）。
     const targeted = isTarget(config.actions, target)
-    if (!targeted && !answersPrompt(input)) return undefined
+    if (!targeted && (!answersPrompt(host, input) || (host === "agy" && config.mode === "observe")))
+      return passthrough(host, event)
     base = { ...base, mode: config.mode }
     const commands = [operation.content, ...operation.segments]
     async function keepPrompt() {
       if (!config.resolveAsk) return true
+      // Antigravity CLIの auto_approve は、利用者が明示した Deny・Ask の規則をCLI自身が尊重する。
+      if (host === "agy") return false
       // 計画中（plan）でも、シェルなどは審査で決める。編集と対象外の操作は、計画中の制限を越えないようCLIに任せる。
       if (input.permission_mode === "plan" && (!targeted || operation.action === "edit")) return true
       if (host === "claude") {
@@ -132,7 +147,7 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       const rules = await loadCodexPromptRules(input.cwd, env)
       return !rules || rules.some(rule => matchesCodexRule(rule, commands))
     }
-    if (!targeted && config.mode === "enforce" && await keepPrompt()) return undefined
+    if (!targeted && config.mode === "enforce" && await keepPrompt()) return passthrough(host, event)
     const digest = digestOf(input.tool_name, operation)
     // 許可の画面が出る操作では、実行の前（PreToolUse）と画面の前（PermissionRequest）の2回呼ばれる。
     // 直前に同じ操作を許可していれば、審査も件数もくり返さない。
@@ -151,7 +166,7 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
       detected: known === undefined ? {} : { method: known },
       decisions: apis.decisions,
       text: textDecisions(apis.text),
-      sessions: transcriptReader(host, input.transcript_path),
+      sessions: transcriptReader(host, input.transcript_path, input.session_id, input.root_session_id),
     }
     const reviewed =
       !targeted && operation.action === "edit" && insideWorkspace(target.resources, input.cwd)
@@ -177,9 +192,9 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
           host,
         })
         .catch(() => {})
-    if (config.mode === "observe") return undefined
+    if (config.mode === "observe") return passthrough(host, event)
     // 権限設定の ask を残すなら、許可は返さず、各CLIの通常の確認に任せる。
-    if (verdict.effect === "allow" && await keepPrompt()) return undefined
+    if (verdict.effect === "allow" && await keepPrompt()) return passthrough(host, event)
     return respond(host, event, verdict.effect, explain(verdict))
   } catch (error) {
     return fail(describe(error))
@@ -201,6 +216,12 @@ const modelName = (model: { providerID: string; id: string; variant?: string }) 
 
 /** 判定を、各CLIのフックの出力の形にする。 */
 export function respond(host: Host, event: string, effect: Effect, reason: string): HookOutput {
+  if (host === "agy") {
+    if (event !== "PreToolUse") return {}
+    if (effect === "allow") return { decision: "auto_approve", reason }
+    if (effect === "deny") return { decision: "deny", reason: message("deny", reason) }
+    return { decision: "ask", reason: message("ask", reason) }
+  }
   if (event === "PermissionRequest") {
     // 許可の画面を出す前の判断（どちらのCLIも同じ形）。要確認なら、そのまま人に尋ねる。
     if (effect === "ask") return undefined
@@ -239,8 +260,12 @@ async function main(argv: readonly string[]): Promise<void> {
   const host = argv[0] as Host
   const at = argv.indexOf("--config")
   const config = at >= 0 ? argv[at + 1] : undefined
-  // --config の値が無いときに、黙って既定の設定を使わない（終了コード2は、どちらのCLIでも実行を止める）。
+  // --config の値が無いときに、黙って既定の設定を使わない（Antigravity CLIは非0終了で通すため、0で ask を返す）。
   if (!HOSTS.includes(host) || (at >= 0 && (config === undefined || config === "" || config.startsWith("--")))) {
+    if (host === "agy") {
+      process.stdout.write(`${JSON.stringify(respond("agy", "PreToolUse", "ask", failure("フックの引数が不正です").reason))}\n`)
+      return
+    }
     process.stderr.write(`使い方: node src/hook.ts <${HOSTS.join("|")}> [--config <設定ファイル>]\n`)
     process.exitCode = 2
     return
@@ -252,6 +277,10 @@ async function main(argv: readonly string[]): Promise<void> {
 if (isMain(import.meta.url)) {
   await main(process.argv.slice(2)).catch((error: unknown) => {
     // ここまで来ることはないはずだが、来ても無審査では通さない。
+    if (process.argv[2] === "agy") {
+      process.stdout.write(`${JSON.stringify(respond("agy", "PreToolUse", "ask", failure(describe(error)).reason))}\n`)
+      return
+    }
     process.stderr.write(`[agent-safety-plugin] ${redact(describe(error))}\n`)
     process.exitCode = 2
   })

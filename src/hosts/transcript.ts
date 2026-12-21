@@ -1,7 +1,7 @@
 /**
- * Claude Code・Codex CLIの会話記録（JSONL）から、承認の判断に使う発言を読む。
+ * Claude Code・Codex CLI・Antigravity CLIの会話記録（JSONL）から、承認の判断に使う発言を読む。
  * OpenCodeの会話と同じ形（SessionMessage）に直し、発言の選び方は context.ts にそろえる。
- * どちらの記録も公開の形式ではないため、読めない行は飛ばし、ユーザーの発言とみなさない。
+ * どれも公開の形式ではないため、読めない行は飛ばし、ユーザーの発言とみなさない。
  */
 import { open, readdir, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
@@ -18,14 +18,21 @@ const HEAD_BYTES = 1024 * 1024
 const MAX_DEPTH = 8
 
 /** 会話記録を読む SessionReader。親子はファイルの中でたどるため、get は親を返さない。 */
-export function transcriptReader(host: Host, path: string | null): SessionReader {
+export function transcriptReader(
+  host: Host,
+  path: string | null,
+  sessionId?: string,
+  rootSessionId?: string,
+): SessionReader {
   return {
     get: async () => ({ parentID: undefined }),
     messages: async () => {
       // 記録の無い会話（保存しない実行や、書き出し前）は、発言なしとして扱う。承認は得られず、2段目で判断する。
       if (path === null) return []
       try {
-        return host === "claude" ? claudeMessages(await readLines(path)) : await codexMessages(path)
+        if (host === "claude") return claudeMessages(await readLines(path))
+        if (host === "agy") return agyMessages(await readLines(agyTranscriptPath(path, sessionId, rootSessionId)))
+        return await codexMessages(path)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
         throw error
@@ -279,4 +286,56 @@ function codexText(content: unknown): string {
         : [],
     )
     .join("\n")
+}
+
+// ---- Antigravity CLI ----
+
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** サブエージェントのときは、最上位の会話（rootConversationId）の記録をたどる。 */
+export function agyTranscriptPath(path: string, sessionId?: string, rootSessionId?: string): string {
+  if (!rootSessionId || !sessionId || rootSessionId === sessionId) return path
+  const pattern = new RegExp(`([\\\\/])brain([\\\\/])${escapeRegex(sessionId)}(?=[\\\\/])`)
+  if (!pattern.test(path)) throw new Error("親の会話記録が見つかりません")
+  return path.replace(pattern, `$1brain$2${rootSessionId}`)
+}
+
+const AGY_META = /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b[\s\S]*?<\/\1>/gi
+
+function agyUserText(content: string): string | undefined {
+  const trimmed = content.trim()
+  let text = trimmed
+  const open = /^<USER_REQUEST(?:\s[^>]*)?>/i.exec(trimmed)
+  if (open) {
+    const body = trimmed.slice(open[0].length)
+    // メタデータ札の直前、または末尾にある閉じ札までを人の発言とみなす。
+    const closeBeforeMeta = /<\/USER_REQUEST>(?=\s*(?:<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b|$))/i.exec(body)
+    const closeAt = closeBeforeMeta ? closeBeforeMeta.index : body.search(/<\/USER_REQUEST>/i)
+    text = closeAt >= 0 ? body.slice(0, closeAt) : body
+  } else {
+    text = trimmed.replace(AGY_META, "")
+  }
+  const cleaned = stripNotices(text)
+  return cleaned === "" ? undefined : cleaned
+}
+
+export function agyMessages(entries: readonly unknown[]): SessionMessage[] {
+  const messages: SessionMessage[] = []
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue
+    if (typeof entry.type === "string" && /COMPACT/i.test(entry.type)) {
+      messages.push({ type: "compaction" })
+      continue
+    }
+    if (entry.source === "USER_EXPLICIT" && entry.type === "USER_INPUT" && typeof entry.content === "string") {
+      const text = agyUserText(entry.content)
+      if (text !== undefined) messages.push({ type: "user", text })
+      continue
+    }
+    // thinking は内部の思考なので使わない。ユーザーに見えた返答（content）だけを読む。
+    if (entry.source === "MODEL" && entry.type === "PLANNER_RESPONSE" && typeof entry.content === "string" && entry.content.trim() !== "") {
+      messages.push({ type: "assistant", content: [{ type: "text", text: entry.content }] })
+    }
+  }
+  return messages
 }

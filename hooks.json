@@ -1,0 +1,16 @@
+{
+  "agent-safety-plugin": {
+    "PreToolUse": [
+      {
+        "matcher": "^(run_command|write_file|edit_file|call_mcp_tool|list_resources|read_resource|read_url)$|^mcp_|^browser_",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./src/hook.ts agy",
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  }
+}

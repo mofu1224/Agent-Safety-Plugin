@@ -1,6 +1,6 @@
 /**
- * Claude Code・Codex CLIに、審査のフックと、審査の状態の表示を登録する（外す）。ほかの設定と書式は残す。
- * 使い方: npm run hooks -- claude|codex [--package <配置先>] [--config <審査の設定ファイル>] [--no-status] [--remove]
+ * Claude Code・Codex CLI・Antigravity CLIに、審査のフックと、審査の状態の表示を登録する（外す）。ほかの設定と書式は残す。
+ * 使い方: npm run hooks -- claude|codex|agy [--package <配置先>] [--config <審査の設定ファイル>] [--no-status] [--remove]
  *         [--file <フックの登録先>] [--status-file <表示の登録先>]
  */
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
@@ -8,7 +8,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { configPath } from "../src/hosts/settings.ts"
-import { changeHooks, hookEntries, isVersionedNode, stableNode } from "./settings.ts"
+import { changeAgyHooks, changeHooks, hookEntries, isVersionedNode, stableNode } from "./settings.ts"
 import { changeClaudeStatus, changeCodexStatus, claudeCommand } from "./status-line.ts"
 
 const { positionals, values } = parseArgs({
@@ -26,10 +26,12 @@ const host = positionals[0]
 const node = stableNode(process.execPath)
 
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex")
+const agyConfigDir = () => process.env.GEMINI_CONFIG_DIR || join(homedir(), ".gemini", "config")
 
 function hooksFile(): string {
   if (values.file !== undefined) return resolve(values.file)
   if (host === "claude") return resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json")
+  if (host === "agy") return resolve(agyConfigDir(), "hooks.json")
   return resolve(codexHome(), "hooks.json")
 }
 
@@ -39,6 +41,7 @@ const samePath = (a: string, b: string) =>
 
 /** 表示の登録先。--file で試すときに、本番の設定を触らないようにする。 */
 function statusFile(): string | undefined {
+  if (host === "agy") return undefined
   if (values["status-file"] !== undefined) return resolve(values["status-file"])
   if (host === "claude") return hooksFile()
   return values.file === undefined ? join(codexHome(), "config.toml") : undefined
@@ -75,19 +78,21 @@ async function write({ path, text: before }: Source, changed: string): Promise<b
 }
 
 async function main() {
-  if (host !== "claude" && host !== "codex") throw new Error("claude か codex を指定してください")
+  if (host !== "claude" && host !== "codex" && host !== "agy")
+    throw new Error("claude、codex、agy のいずれかを指定してください")
   const root = resolve(values.package ?? join(import.meta.dirname, ".."))
   const script = join(root, "src", "hook.ts")
-  const display = join(root, "src", host === "claude" ? "statusline.ts" : "status-server.ts")
+  const display = host === "agy" ? undefined : join(root, "src", host === "claude" ? "statusline.ts" : "status-server.ts")
   const { remove } = values
   if (!remove)
-    for (const path of values["no-status"] ? [script] : [script, display])
+    for (const path of values["no-status"] || display === undefined ? [script] : [script, display])
       if (!(await stat(path).catch(() => undefined))) throw new Error(`プログラムがありません: ${path}`)
   const config = values.config === undefined ? undefined : resolve(values.config)
 
   // 片方だけ書いて止まらないよう、両方の変更を組み立ててから書く。
   const hooks = await read(hooksFile())
-  const hooksText = changeHooks(hooks.text, remove ? [] : hookEntries(host, node, script, config))
+  const entries = remove ? [] : hookEntries(host, node, script, config)
+  const hooksText = host === "agy" ? changeAgyHooks(hooks.text, entries) : changeHooks(hooks.text, entries)
   const statusPath = values["no-status"] ? undefined : statusFile()
   const statusSource = statusPath === undefined ? undefined : await read(statusPath)
   // 同じファイルなら、フックを足した後の内容に表示を足す（別々に書くと、後の書き込みがフックを消す）。
@@ -97,19 +102,20 @@ async function main() {
   let change: ReturnType<typeof changeClaudeStatus> | undefined
   try {
     change =
-      status &&
-      (host === "claude"
-        ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(node, display))
-        : changeCodexStatus(
-            status.text,
-            remove
-              ? undefined
-              : {
-                  node,
-                  script: display,
-                  stateHome: process.env.XDG_STATE_HOME ? resolve(process.env.XDG_STATE_HOME) : undefined,
-                },
-          ))
+      status && display !== undefined
+        ? host === "claude"
+          ? changeClaudeStatus(status.text, remove ? undefined : claudeCommand(node, display))
+          : changeCodexStatus(
+              status.text,
+              remove
+                ? undefined
+                : {
+                    node,
+                    script: display,
+                    stateHome: process.env.XDG_STATE_HOME ? resolve(process.env.XDG_STATE_HOME) : undefined,
+                  },
+            )
+        : undefined
   } catch (error) {
     console.warn(`審査の表示は登録できませんでした（フックは登録します）: ${error instanceof Error ? error.message : String(error)}`)
     change = undefined
@@ -123,7 +129,7 @@ async function main() {
   if (!wroteHooks && !wroteStatus) console.log("変更はありません")
   if (change?.kept)
     console.log(`ほかのステータス行が設定されているので、審査の表示は登録しませんでした: ${status?.path}`)
-  if (!remove && !values["no-status"] && statusPath === undefined)
+  if (!remove && !values["no-status"] && host !== "agy" && statusPath === undefined)
     console.log("--file だけを指定したので、審査の表示は登録していません。登録先は --status-file で指定します")
   if (remove) return
   if (isVersionedNode(node))
