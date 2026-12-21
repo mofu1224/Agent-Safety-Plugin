@@ -273,7 +273,8 @@ npm run setup
 - `--only opencode,claude,codex,agy` で対象を絞れます。
 - `--agy-mode hooks` を付けると、Antigravity CLI で `agy plugin install` の代わりに `~/.gemini/config/hooks.json` へ登録します。
 - `--no-status` で表示登録を省き、`--no-backup` で控えを省けます。
-- `--clean` で旧版の配置先ディレクトリを削除し、`--clean-backups` で古い設定の控えを削除できます（全環境の更新が成功したときのみ実行します）。
+- `--clean` で旧版の配置先ディレクトリを削除し、`--clean-backups` で古い設定の控えを削除できます（全環境の更新が成功したときのみ実行します）。どれかの環境の設定がまだ指している旧版は、消さずに知らせます。
+- 一部の登録（審査の状態の表示など）ができなかった環境は、結果に `[WARN]` と出ます。
 
 個別に配置・登録する場合は、次を実行します。登録先の設定ファイルのほかの内容と書式は残ります。
 

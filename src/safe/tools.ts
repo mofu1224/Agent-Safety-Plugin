@@ -98,9 +98,14 @@ const adb: Check = (args) => {
 const sqlite: Check = (args) => {
   const values = texts(args)
   const sql = values.at(-1) ?? ""
+  // 形は「-readonly 出力形式… DB SQL」だけ。-init（起動時に読むファイル、.shell を実行できる）や -A などを通さない。
+  const database = values.at(-2) ?? ""
   return (
+    values.length >= 3 &&
     values[0] === "-readonly" &&
     values.slice(1, -2).every((value) => /^-(header|noheader|csv|json|column|line|box|table)$/.test(value)) &&
+    database !== "" &&
+    !database.startsWith("-") &&
     /^\s*(select|pragma table_info|explain)\b/i.test(sql) &&
     !/;\s*\S|load_extension|writefile|readfile|edit\s*\(|fts3_tokenizer|\n\s*\./i.test(sql)
   )
@@ -176,7 +181,8 @@ const rows: readonly (readonly [string, Check])[] = [
   ["system_profiler", words("SP\\w+|-json|-xml|-detailLevel|mini|basic|full")],
   ["sysctl", words("-[an]|[a-z][\\w.]*")],
   ["diskutil", sub({ list: any, info: any, apfs: sub({ list: any }) })],
-  ["pmset", starts("-g")],
+  // -g の後に設定（-a sleep 0 など）を続けさせない。
+  ["pmset", (args) => args[0]?.value === "-g" && args.length <= 2 && /^([a-z]+)?$/.test(args[1]?.value ?? "")],
   ["launchctl", sub({ list: any })],
   ["mdfind mdls otool nm lipo strings", except(/^-(thin|extract|create|remove|replace|output|o$)|[*?[]/)],
   ["xcode-select", exact("-p", "--print-path", "--version")],
@@ -186,10 +192,16 @@ const rows: readonly (readonly [string, Check])[] = [
     "codesign",
     (args) =>
       /^(-dv+|-d|--display|--verify|-v+)$/.test(args[0]?.value ?? "") &&
-      except(/^(-s$|--sign|-f$|--force|--remove)/)(args),
+      // 短いオプションは束ねられる（-fs）。
+      except(/^(-[a-zA-Z]*[sf][a-zA-Z]*$|--sign|--force|--remove)/)(args.slice(1)),
   ],
-  ["spctl", starts("--assess", "-a", "--status")],
-  ["plutil", starts("-p", "-lint")],
+  [
+    "spctl",
+    (args) =>
+      /^(--assess|-a|--status)$/.test(args[0]?.value ?? "") &&
+      except(/^--?(disable|enable|add|remove|master|global|reset|label)/)(args),
+  ],
+  ["plutil", (args) => /^(-p|-lint)$/.test(args[0]?.value ?? "") && except(/^-(convert|insert|replace|remove|extract|o$|e$|r$)/)(args)],
   ["scutil", exact("--get ComputerName", "--get HostName", "--get LocalHostName", "--dns", "--proxy", "--nwi")],
   ["networksetup", (args) => /^-(list|get)\w+$/.test(args[0]?.value ?? "") && all(/^[\w -]+$/)(args)],
   ["ifconfig", words("-a|[a-z]+\\d+")],
@@ -219,7 +231,20 @@ const rows: readonly (readonly [string, Check])[] = [
     "seq expr cal rev tac paste comm fold fmt expand unexpand cksum sha1sum sha224sum sha384sum sha512sum b2sum zcat hexdump column join",
     except(/^--?(o$|output)|[*?[]/),
   ],
-  ["xxd", (args) => options("bceglpsu")(args) && args.filter(({ value }) => !/^(-|\d+$|0x)/.test(value)).length <= 1],
+  // 2つ目のファイル名は出力先（上書きする）。値を取るオプションの直後の語だけを、値として数えない。
+  [
+    "xxd",
+    (args) => {
+      if (!options("bceglpsu")(args)) return false
+      let files = 0
+      for (let index = 0; index < args.length; index++) {
+        const value = args[index]?.value ?? ""
+        if (/^-[sclg]$/.test(value)) index++
+        else if (!value.startsWith("-")) files++
+      }
+      return files <= 1
+    },
+  ],
   [
     "tar",
     // 「ホスト:ファイル」は、接続先のアーカイブとして rsh・ssh を起動する。
@@ -295,9 +320,10 @@ const rows: readonly (readonly [string, Check])[] = [
     sub({
       version: none,
       // 短いオプションは束ねたり値を続けたりできる（-rreport.json・-vr x）。
-      detect: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$)/),
-      git: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$)/),
-      dir: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$)/),
+      // --log-opts は git log へそのまま渡る（--output=ファイル で書き出せる）。
+      detect: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$|--log-opts)/),
+      git: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$|--log-opts)/),
+      dir: except(/^(-[a-zA-Z]*r|--report|-b$|--baseline|-f$|--log-opts)/),
     }),
   ],
   // -f lavfi の入力は、フィルター（ametadata=…:file=）でファイルへ書き出せる。
@@ -308,8 +334,12 @@ const rows: readonly (readonly [string, Check])[] = [
       "-hide_banner|-encoders|-decoders|-codecs|-formats|-filters|-hwaccels|-devices|-protocols|-pix_fmts|-sample_fmts|-layouts|-buildconf|-version",
     ),
   ],
-  ["magick", (args) => args[0]?.value === "identify" && imageFiles(args) && except(/^-(write|set|define)/)(args)],
-  ["identify", (args) => imageFiles(args) && except(/^--?(write|log|output|set|define)/i)(args)],
+  // +write も書き出す。.msl は ImageMagick のスクリプトとして読まれ、ファイルを書ける。
+  [
+    "magick",
+    (args) => args[0]?.value === "identify" && imageFiles(args) && except(/^[-+](write|set|define)|\.msl$/i)(args),
+  ],
+  ["identify", (args) => imageFiles(args) && except(/^(--?|\+)(write|log|output|set|define)|\.msl$/i)(args)],
   ["mediainfo", except(/^--?(write|log|output)/i)],
   ["sqlite3", sqlite],
   [
@@ -346,7 +376,7 @@ const rows: readonly (readonly [string, Check])[] = [
   [
     "pyright",
     (args) =>
-      except(/^(-w$|--watch|--createstub|--venv)/)(args) &&
+      except(/^(-w$|--watch|--createstub|--venv|--writebaseline)/)(args) &&
       args.every(
         ({ value }, index) =>
           !/^--pythonpath/.test(value) ||
@@ -381,7 +411,7 @@ const rows: readonly (readonly [string, Check])[] = [
         "any-exprs-report",
       ],
       // -o は値を続けた形（-oout.txt）や束ねた形でも書き出す。
-      /^(--config|--python-exec|--install-types|--cache-dir|--\w+-report|-[a-zA-Z]*o|--output|--rcfile|--load-plugins|--init-hook|--pythonpath|-p$|--project|--exit-zero-o)/,
+      /^(--config|--python-exec|--install-types|--cache-dir|--[\w-]+-report|-[a-zA-Z]*o|--output|--rcfile|--load-plugins|--init-hook|--pythonpath|-p$|--project|--exit-zero-o)/,
     ),
   ],
   ["black isort", except(/^(--config|--settings|--stdin|-c$|--code|--src)/)],
@@ -392,7 +422,8 @@ const rows: readonly (readonly [string, Check])[] = [
   ],
   [
     "shellcheck hadolint markdownlint stylelint cspell knip depcheck actionlint yamllint typos oxlint",
-    except(/^(--fix|--write|-w$|--config|-c$|--custom|--plugin|-[a-zA-Z]*o|--output|--rcfile|--external)/),
+    // actionlint の -shellcheck=・-pyflakes= は、起動するプログラムを指定する。
+    except(/^(--fix|--write|-w$|--config|-c$|--custom|--plugin|-[a-zA-Z]*o|--output|--rcfile|--external|-{1,2}(shellcheck|pyflakes))/),
   ],
   [
     "biome",

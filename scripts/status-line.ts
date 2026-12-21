@@ -117,7 +117,11 @@ export interface CodexServer {
 /** server が undefined なら外す。書式とコメントを残すため、文字列のまま書き換え、結果を解析して確かめる。 */
 export function changeCodexStatus(original: string, server: CodexServer | undefined): StatusChange {
   const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
-  const eol = original.includes("\r\n") ? "\r\n" : "\n"
+  // 改行は行ごとに残す（CRLFとLFが混ざったファイルを一方にそろえると、複数行の文字列の値が変わり、書き換えを止めてしまう）。
+  // 足す行には、多いほうの改行を使う。
+  const crlf = original.match(/\r\n/g)?.length ?? 0
+  const lf = (original.match(/\n/g)?.length ?? 0) - crlf
+  const cr = crlf > lf ? "\r" : ""
   const read = (text: string): Json => {
     try {
       return parseToml(text) as Json
@@ -130,7 +134,10 @@ export function changeCodexStatus(original: string, server: CodexServer | undefi
   const selected = record(before.tui).status_line_provider
   if (server && selected !== undefined && record(selected).server !== CODEX_SERVER) return { text: original, kept: true }
 
-  let lines = source.split(/\r?\n/)
+  // 各行の末尾の \r は、その行に残したまま扱う（判定は trimEnd した行で行う）。
+  let lines = source.split("\n")
+  /** 足す行。 */
+  const added = (line: string) => line + cr
   const header = `[mcp_servers.${CODEX_SERVER}]`
   const start = lines.findIndex((line) => line.trim() === header)
   /** 利用者が登録の表に足した項目（enabled・startup_timeout_sec など）。入れ直しても残す。 */
@@ -139,39 +146,42 @@ export function changeCodexStatus(original: string, server: CodexServer | undefi
     const next = lines.findIndex((line, index) => index > start && /^\s*\[/.test(line))
     let end = next < 0 ? lines.length : next
     // 次の表の前に書かれたコメントは、利用者のものとして残す。
-    while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1] ?? "")) end--
+    while (end > start + 1 && /^\s*(#.*)?$/.test((lines[end - 1] ?? "").trimEnd())) end--
     kept = lines.slice(start + 1, end).filter((line) => /^\s*[\w-]+\s*=/.test(line) && !/^\s*(command|args|env)\s*=/.test(line))
     while (end < lines.length && lines[end]?.trim() === "") end++
     // 登録のときに前へ入れた空行も外す。
     const from = start > 0 && lines[start - 1]?.trim() === "" ? start - 1 : start
     const tail = lines.slice(end)
-    lines = [...lines.slice(0, from), ...(tail.length > 0 ? ["", ...tail] : [""])]
+    lines = [...lines.slice(0, from), ...(tail.length > 0 ? [added(""), ...tail] : [""])]
   }
   lines = lines.filter((line) => !(line.trim().startsWith("status_line_provider") && line.includes(`"${CODEX_SERVER}"`)))
 
-  const tui = lines.findIndex((line) => /^\s*\[\s*tui\s*\]\s*(#.*)?$/.test(line))
+  const tui = lines.findIndex((line) => /^\s*\[\s*tui\s*\]\s*(#.*)?$/.test(line.trimEnd()))
   if (!server && tui >= 0) {
     // 登録のときに足した [tui] が空になったら、見出しも外す。
     const next = lines.findIndex((line, index) => index > tui && /^\s*\[/.test(line))
     const end = next < 0 ? lines.length : next
     if (lines.slice(tui + 1, end).every((line) => line.trim() === "")) {
       const from = tui > 0 && lines[tui - 1]?.trim() === "" ? tui - 1 : tui
-      lines.splice(from, end - from, ...(from === 0 ? [] : [""]))
+      lines.splice(from, end - from, ...(from === 0 ? [] : [end < lines.length ? added("") : ""]))
     }
   }
 
   if (server) {
     const value = (text: string) => JSON.stringify(text)
     const provider = `status_line_provider = { server = ${value(CODEX_SERVER)}, tool = ${value(TOOL)} }`
-    if (tui >= 0) lines.splice(tui + 1, 0, provider)
+    if (tui >= 0) lines.splice(tui + 1, 0, added(provider))
     while (lines.length > 0 && lines.at(-1)?.trim() === "") lines.pop()
-    if (tui < 0) lines.push(...(lines.length > 0 ? [""] : []), "[tui]", provider)
-    lines.push("", header, `command = ${value(server.node)}`, `args = [${value(server.script)}]`)
-    if (server.stateHome) lines.push(`env = { XDG_STATE_HOME = ${value(server.stateHome)} }`)
+    // 最後の行に改行が無ければ、足す前に付ける。
+    const last = lines.length - 1
+    if (last >= 0 && cr && !lines[last]?.endsWith("\r")) lines[last] += "\r"
+    if (tui < 0) lines.push(...(lines.length > 0 ? [added("")] : []), added("[tui]"), added(provider))
+    lines.push(added(""), added(header), added(`command = ${value(server.node)}`), added(`args = [${value(server.script)}]`))
+    if (server.stateHome) lines.push(added(`env = { XDG_STATE_HOME = ${value(server.stateHome)} }`))
     lines.push(...kept, "")
   }
 
-  const text = lines.join(eol)
+  const text = lines.join("\n")
   const after = read(text)
   if (!isDeepStrictEqual(without(after), without(before)))
     throw new Error("config.toml のほかの設定に影響する形なので、書き換えませんでした。手動で登録してください")

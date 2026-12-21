@@ -181,8 +181,14 @@ export function parseConfig(options: unknown): ConfigResult {
 
 /** `*` だけを特別扱いする、全体一致の照合。 */
 export function matchesAction(patterns: readonly string[], action: string): boolean {
+  // Claude Codeのプラグインが入れたMCPは plugin_<プラグイン>_<サーバー>_<ツール> になる。名前に _ を含みうるので、
+  // plugin_ の後のどの区切りから読んでも一致を探す（審査の対象を広げる向きにしか働かない）。
+  const names = [action]
+  if (/^plugin_/i.test(action))
+    for (let index = action.indexOf("_", 7); index >= 0; index = action.indexOf("_", index + 1)) names.push(action.slice(index + 1))
   return patterns.some((pattern) => {
     const source = pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    return new RegExp(`^${source.join(".*")}$`, "i").test(action)
+    const regex = new RegExp(`^${source.join(".*")}$`, "i")
+    return names.some((name) => regex.test(name))
   })
 }

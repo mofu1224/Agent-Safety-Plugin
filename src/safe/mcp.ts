@@ -28,6 +28,17 @@ export function isSafeMcp(action: string, input: string, safeCommands: readonly 
     modes !== undefined &&
     typeof record.mode === "string" &&
     modes.test(record.mode) &&
-    !isSensitive(input.replaceAll("\\\\", "\\"))
+    !isSensitive(input.replaceAll("\\\\", "\\")) &&
+    // \u005c などのエスケープを解いた後の値でも調べる（生の文字列だけでは、UNC や .env を見逃す）。
+    !strings(value).some((text) => isSensitive(text))
   )
+}
+
+/** JSONの値に含まれる文字列（キーも含む）。 */
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value]
+  if (Array.isArray(value)) return value.flatMap(strings)
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)])
+  return []
 }

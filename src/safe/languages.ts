@@ -219,11 +219,12 @@ export const go = either(
   sub({
     version: none,
     // go のフラグは - と -- のどちらでもよい。-ldflags の -extld はリンカーとして実行される。
-    list: except(/^-{1,2}(exec|toolexec|overlay|mod|ldflags)/),
+    // -gcflags・-asmflags（-cpuprofile=… などで書き出す）と -pkgdir（書き出す場所）も通さない。
+    list: except(/^-{1,2}(exec|toolexec|overlay|mod|ldflags|gcflags|asmflags|pkgdir)/),
     test: except(
-      /^-{1,2}(test\.)?(exec|toolexec|o$|o=|overlay|modfile|c$|c=|.*profile|trace|outputdir|ldflags|gccgoflags)/,
+      /^-{1,2}(test\.)?(exec|toolexec|o$|o=|overlay|modfile|c$|c=|.*profile|trace|outputdir|ldflags|gccgoflags|gcflags|asmflags|pkgdir)/,
     ),
-    build: (args) => except(/^-{1,2}(exec|toolexec|o$|o=|overlay|modfile|ldflags|gccgoflags)/)(args),
+    build: (args) => except(/^-{1,2}(exec|toolexec|o$|o=|overlay|modfile|ldflags|gccgoflags|gcflags|asmflags|pkgdir)/)(args),
     vet: except(/^-{1,2}(vettool|toolexec|overlay|ldflags)/),
     env: all(/^[A-Z]+$/),
     fmt: all(/^[\w./]+$/),

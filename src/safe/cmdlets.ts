@@ -59,7 +59,9 @@ export const newItem: Check = (args) =>
   args.every(
     ({ value, dynamic, path }) =>
       (!dynamic || (path && !/hooks/i.test(value))) &&
-      (!isOption(value) || /^-(ItemType|Force|Path|Name)$/i.test(value)),
+      (!isOption(value) || /^-(ItemType|Force|Path|Name)$/i.test(value)) &&
+      // ドライブは1文字のものだけ（HKCU: などのレジストリにキーを作らせない）。
+      !/^[A-Za-z][\w]+:/.test(value),
   )
 
 /** 名前だけで読み取りと分かるコマンドレット。接続先に問い合わせるもの、秘密を出すものは除く。 */

@@ -7,7 +7,7 @@ import { after, before, test } from "node:test"
 import { promisify, stripVTControlCharacters } from "node:util"
 import { parse } from "smol-toml"
 import { agyCommand, changeAgyStatus, changeClaudeStatus, changeCodexStatus, claudeCommand, CODEX_SERVER } from "../scripts/status-line.ts"
-import { backupTargets, cleanBackups, cleanOldVersions, detectHosts, parseHosts, removeDuplicateAgyHooks } from "../scripts/setup.ts"
+import { backupTargets, cleanBackups, cleanOldVersions, detectHosts, parseHosts, removeDuplicateAgyHooks, statusOf } from "../scripts/setup.ts"
 import { handle } from "../src/hook.ts"
 import { currentView, readBoard, StatusLog, statusPath } from "../src/hosts/board.ts"
 import { respond, statusTree } from "../src/status-server.ts"
@@ -251,6 +251,25 @@ test("Codexの表示は、書式とほかの設定を残して入れ、外せる
   }
 })
 
+test("Codexの表示は、CRLFとLFが混ざった config.toml でも、各行の改行を残して入れ替えられる", () => {
+  const server = { node: "node", script: "/old/status-server.ts" }
+  const base = changeCodexStatus('model = "x"\ndesc = """\n複数行\n"""\n[tui]\n# メモ\ntheme = "dark"\n', server).text
+  // 末尾に CRLF の行が1つだけある（実機の PC で、これが原因で更新が止まった）。
+  const mixed = `${base}[mcp_servers.figma]\r\nurl = "https://example.invalid/mcp"\n`
+  const moved = changeCodexStatus(mixed, { ...server, script: "/new/status-server.ts" }).text
+  const config = parse(moved) as any
+  assert.deepEqual(config.mcp_servers[CODEX_SERVER].args, ["/new/status-server.ts"])
+  assert.equal(config.desc, "複数行\n")
+  assert.equal(config.mcp_servers.figma.url, "https://example.invalid/mcp")
+  assert.equal(moved.match(/\r\n/g)?.length, 1)
+  const removed = changeCodexStatus(moved, undefined).text
+  assert.equal((parse(removed) as any).mcp_servers[CODEX_SERVER], undefined)
+  assert.equal(removed.match(/\r\n/g)?.length, 1)
+  // CRLFが多いファイルでは、足す行もCRLFにする。
+  const crlf = changeCodexStatus('a = 1\r\nb = 2\r\n', server).text
+  assert.ok(!/[^\r]\n/.test(crlf), JSON.stringify(crlf))
+})
+
 test("Codexの表示を外しても入れ直しても、利用者のコメントは残り、足した [tui] は片付く", () => {
   const server = { node: "node", script: "s.ts" }
   const plain = 'model = "x"\n'
@@ -484,9 +503,17 @@ test("setup.ts: 導入済み環境の検出・--only の検証・控え対象の
   const oldDir = join(shareBase, "2.5.0-14e10c7b")
   const unrelatedDir = join(shareBase, "custom-notes")
   for (const folder of [keepDir, oldDir, unrelatedDir]) await mkdir(folder, { recursive: true })
+  // 設定がまだ指している旧版は残す（PCで、表示の登録が更新できないまま旧版が消され、表示が壊れた）。
+  const usedDir = join(shareBase, "2.4.0-e2b3c8ec")
+  await mkdir(usedDir, { recursive: true })
+  const codexHome = join(fakeHome, ".codex")
+  await mkdir(codexHome, { recursive: true })
+  await writeFile(join(codexHome, "config.toml"), `args = ["${usedDir.replaceAll("\\", "\\\\")}\\\\src\\\\status-server.ts"]\n`)
   const cleanedVersions = await cleanOldVersions(keepDir, { ...fakeEnv, XDG_DATA_HOME: join(dir, "clean-share") })
-  assert.deepEqual(cleanedVersions, [oldDir])
-  assert.deepEqual((await readdir(shareBase)).sort(), ["2.5.1-a1b2c3d4", "custom-notes"])
+  assert.deepEqual(cleanedVersions, { removed: [oldDir], inUse: [usedDir] })
+  assert.deepEqual((await readdir(shareBase)).sort(), ["2.4.0-e2b3c8ec", "2.5.1-a1b2c3d4", "custom-notes"])
+  assert.equal(statusOf("登録しました: x"), "OK")
+  assert.equal(statusOf("登録しました: x\n審査の表示は登録できませんでした（フックは登録します）: y"), "WARN")
 
   const stateBase = join(dir, "clean-state", "agent-safety-plugin")
   const oldBackup = join(stateBase, "backup-20261219-2.3.2")

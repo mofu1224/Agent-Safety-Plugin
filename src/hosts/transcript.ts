@@ -122,6 +122,12 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
         messages.push(answers)
         continue
       }
+      // 許可の画面での拒否と中断は、それより前の承認を取り消した意思として残す。理由の文はツールの出力で偽れるので使わず、
+      // 目印だけを積む（偽られても、承認を弱める向きにしか働かない）。
+      if (claudeRejected(message.content)) {
+        messages.push({ type: "user", text: CLAUDE_REJECTED })
+        continue
+      }
       const text = claudeUserText(message.content)
       if (text !== undefined) messages.push({ type: "user", text })
     } else if (entry.type === "assistant" && Array.isArray(message.content)) {
@@ -135,6 +141,28 @@ export function claudeMessages(entries: readonly unknown[]): SessionMessage[] {
     }
   }
   return messages
+}
+
+/** 許可の画面で拒否された、または中断されたことを表す目印。 */
+export const CLAUDE_REJECTED = "（ユーザーが直前の操作を拒否または中断した）"
+
+function claudeRejected(content: unknown): boolean {
+  const texts = (value: unknown): string[] =>
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value.flatMap((part: unknown) => (isRecord(part) && typeof part.text === "string" ? [part.text] : []))
+        : []
+  if (typeof content === "string") return /^\[Request interrupted by user/.test(content.trim())
+  if (!Array.isArray(content)) return false
+  return content.some(
+    (part: unknown) =>
+      isRecord(part) &&
+      ((part.type === "text" && typeof part.text === "string" && /^\[Request interrupted by user/.test(part.text.trim())) ||
+        (part.type === "tool_result" &&
+          part.is_error === true &&
+          texts(part.content).some((text) => /^The user doesn't want to (?:proceed with this tool use|take this action)/.test(text.trim())))),
+  )
 }
 
 function claudeUserText(content: unknown): string | undefined {

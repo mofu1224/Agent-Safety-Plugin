@@ -53,7 +53,22 @@ const PATTERNS: readonly (readonly [RegExp, Replacement])[] = [
         ? match
         : `${key}${separator}<SECRET>`,
   ],
-  [/(\s--?(?:password|passwd|token|api-key|secret)[\s=]+)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1<SECRET>"],
+  // 上の一覧に無い鍵の名前（DB_PASS、PRIVATE_KEY、SIGNING_KEY、npm の _auth など）。誤りを減らすため、: か = が続くときだけ。
+  [
+    /((?<![A-Za-z0-9])(?:pass(?:phrase)?|(?:private|signing|encryption|master|session|client)[_-]?key|_auth(?:token)?)["']?\s{0,20}[:=]\s{0,20})("(?:\\.|[^"\\]){0,4000}"|'[^']{0,4000}'|[^\s,;&|"'}]+)/gi,
+    (match, key, value) => (value.startsWith("<") || isReference(value) ? match : `${key}<SECRET>`),
+  ],
+  [/(\s--?(?:password|passwd|passphrase|token|api-key|secret)[\s=]+)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1<SECRET>"],
+  // openssl の -pass pass:PASSWORD（env: と file: は名前なので残す）。
+  [/(\s-(?:pass|passin|passout)\s+["']?pass:)([^\s"']+)/g, "$1<SECRET>"],
+  // Cookie ヘッダーの値と、curl -b / --cookie の値（名前=値 の形のもの）。
+  [/(\b(?:Set-)?Cookie\s{0,20}:\s{0,20})[^"'\n]{1,4000}/gi, "$1<SECRET>"],
+  [
+    /(\bcurl\b[^\n|;&]{0,500}?\s(?:-b|--cookie)\s+)("[^"]*"|'[^']*'|[^\s"']+)/g,
+    (match, head, value) => (value.includes("=") ? `${head}<SECRET>` : match),
+  ],
+  // Google の OAuth クライアントの秘密。
+  [/\bGOCSPX-[A-Za-z0-9_-]{20,}/g, "<SECRET>"],
   // curl -u user:pass などの、URLの外の認証情報。
   [/(\s(?:-u|--user|--proxy-user)\s+["']?[^\s:"']{1,200}:)([^\s"']+)/g, "$1<SECRET>"],
   // mysql -pPASSWORD（-p の直後に続けて書く形）。
