@@ -1,6 +1,6 @@
 {
   "name": "agent-safety-plugin",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "private": true,
   "description": "OpenCode・Claude Code・Codex CLI・Antigravity CLIのコマンド実行を、任意のモデルで審査するプラグイン",
   "license": "MIT",
@@ -33,6 +33,7 @@
     "smoke:hooks": "node scripts/smoke-hooks.ts",
     "mode": "node scripts/mode.ts",
     "hooks": "node scripts/hooks.ts",
+    "setup": "node scripts/setup.ts",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

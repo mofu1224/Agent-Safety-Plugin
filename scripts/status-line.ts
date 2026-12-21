@@ -1,5 +1,6 @@
 /**
- * 審査の状態の表示を、Claude Code（settings.json の statusLine）とCodex（config.toml の [tui] status_line_provider）に登録する。
+ * 審査の状態の表示を、Claude Code（settings.json の statusLine）・Codex（config.toml の [tui] status_line_provider）・
+ * Antigravity CLI（settings.json の statusLine）に登録する。
  * ほかの表示を選んでいる人の設定は上書きしない。
  */
 import { isDeepStrictEqual } from "node:util"
@@ -58,6 +59,49 @@ export function changeClaudeStatus(original: string, command: string | undefined
   }
   // 審査の経過も見えるよう、1秒ごとに読み直す。
   const value = command === undefined ? undefined : { type: "command", command, refreshInterval: 1 }
+  if (isDeepStrictEqual(current, value)) return { text: original, kept: false }
+  return { text: bom + applyEdits(text, modify(text, ["statusLine"], value, { formattingOptions })), kept: false }
+}
+
+/**
+ * Antigravity CLI（agy）の statusLine のコマンド。Windowsでは cmd /c、macOS・Linuxでは sh -c で動く。
+ * Windowsでは引用符を使わず、空白などを含むフォルダは 8.3 形式の短い名前にする。
+ */
+export function agyCommand(
+  node: string,
+  script: string,
+  platform: NodeJS.Platform = process.platform,
+  shortName: ShortName = windowsShortName,
+): string {
+  if (platform === "win32") return `${portablePath(node, shortName)} ${portablePath(script, shortName)} agy ${MARK}`
+  const slashed = (path: string) => path.replaceAll("\\", "/")
+  const plain = (path: string) => /^[\w./:@+-]+$/.test(path)
+  if (script.includes("'")) throw new Error("配置先のパスに ' があるため、表示を登録できません")
+  const program = plain(slashed(node)) ? slashed(node) : "node"
+  return `${program} ${plain(slashed(script)) ? slashed(script) : `'${slashed(script)}'`} agy ${MARK}`
+}
+
+/** Antigravity CLIの settings.json の statusLine を登録（外す）。標準の表示を残すため stack_with_default を有効にする。 */
+export function changeAgyStatus(original: string, command: string | undefined): StatusChange {
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : ""
+  const text = original.slice(bom.length).trim() === "" ? "{}" : original.slice(bom.length)
+  const errors: ParseError[] = []
+  const settings: unknown = parseJson(text, errors, { allowTrailingComma: true })
+  if (errors.length > 0 || !isRecord(settings)) throw new Error("設定ファイルを読めません（JSON・JSONCの誤り）")
+  const current = settings.statusLine
+  const ours = new RegExp(`statusline\\.ts'? agy ${MARK}$`).test(String(record(current).command))
+  if (current !== undefined && !ours) return { text: original, kept: command !== undefined }
+  if (command === undefined && current === undefined) return { text: original, kept: false }
+  const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  "
+  const formattingOptions = {
+    insertSpaces: !indent.startsWith("\t"),
+    tabSize: indent.startsWith("\t") ? 1 : indent.length,
+    eol: text.includes("\r\n") ? "\r\n" : "\n",
+  }
+  const value =
+    command === undefined
+      ? undefined
+      : { type: "command", command, enabled: true, stack_with_default: true }
   if (isDeepStrictEqual(current, value)) return { text: original, kept: false }
   return { text: bom + applyEdits(text, modify(text, ["statusLine"], value, { formattingOptions })), kept: false }
 }

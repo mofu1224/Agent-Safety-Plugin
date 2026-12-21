@@ -1,17 +1,18 @@
 /**
- * Claude Codeの statusLine。標準入力の会話の情報を読み、審査の状態を1行で返す。
+ * Claude Code・Antigravity CLI（agy）の statusLine。標準入力の会話の情報を読み、審査の状態を1行で返す。
  *
- *   node src/statusline.ts
+ *   node src/statusline.ts [claude|agy] [agent-safety-plugin]
  */
 import { currentView, statusPath } from "./hosts/board.ts"
 import { isMain, readJsonStdin } from "./hosts/main.ts"
+import { isRecord } from "./json.ts"
 import { fit, textWidth, type Tone, type View } from "./view.ts"
 
 /** 端末の配色に従うよう、基本の16色だけを使う。 */
 const COLORS = { info: "90", success: "32", warning: "33", error: "31" } as const satisfies Record<Tone, string>
 const paint = (code: string, text: string) => (text === "" ? "" : `\u001b[${code}m${text}\u001b[0m`)
 
-/** Claude Codeが左右に付ける余白。 */
+/** CLIが左右に付ける余白。 */
 const MARGIN = 4
 const GAP = "  "
 
@@ -29,18 +30,47 @@ export function statusLine(view: View, columns: number): string {
   return `${paint(COLORS[view.tone], label)}${command}${pad}${GAP}${paint("2", view.summary)}`
 }
 
-async function main(): Promise<void> {
-  const input = await readJsonStdin()
-  // 会話が分からなければ何も出さない（エラーにすると、Claude Codeの表示が乱れる）。
-  const session_id = typeof input === "object" && input !== null ? (input as { session_id?: unknown }).session_id : undefined
-  if (typeof session_id !== "string" || session_id === "") return
-  const columns = Number(process.env.COLUMNS)
-  const view = await currentView(statusPath("claude", session_id))
-  process.stdout.write(`${statusLine(view, columns > 0 ? columns : 80)}\n`)
+type StatusHost = "claude" | "agy"
+
+export async function renderStatusInput(
+  input: unknown,
+  hostArg?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  now = Date.now(),
+): Promise<string | undefined> {
+  if (!isRecord(input)) return undefined
+  const host: StatusHost =
+    hostArg === "agy" || hostArg === "claude"
+      ? hostArg
+      : input.product === "antigravity"
+        ? "agy"
+        : "claude"
+  const rawId =
+    typeof input.conversation_id === "string" && input.conversation_id !== ""
+      ? input.conversation_id
+      : typeof input.session_id === "string" && input.session_id !== ""
+        ? input.session_id
+        : ""
+  // 会話が始まる前の Antigravity CLI では conversation_id が空になる。起動直後から「まだ審査なし」を出す。
+  const hasAgyPayload = host === "agy" && (input.product === "antigravity" || "conversation_id" in input || "session_id" in input)
+  if (rawId === "" && !hasAgyPayload) return undefined
+  const liveWidth = typeof input.terminal_width === "number" && Number.isFinite(input.terminal_width) && input.terminal_width > 0
+    ? Math.floor(input.terminal_width)
+    : undefined
+  const envWidth = Number(env.COLUMNS)
+  const columns = liveWidth ?? (envWidth > 0 ? envWidth : 80)
+  const view = await currentView(statusPath(host, rawId || "__pending__", env), now)
+  return statusLine(view, columns)
+}
+
+async function main(argv: readonly string[]): Promise<void> {
+  const hostArg = argv[0] === "agy" || argv[0] === "claude" ? argv[0] : undefined
+  const line = await renderStatusInput(await readJsonStdin(), hostArg)
+  if (line !== undefined) process.stdout.write(`${line}\n`)
 }
 
 if (isMain(import.meta.url))
-  await main().catch((error: unknown) => {
+  await main(process.argv.slice(2)).catch((error: unknown) => {
     process.stderr.write(`[agent-safety-plugin] 審査の表示を出せません: ${String(error)}\n`)
     process.exitCode = 1
   })
