@@ -45,7 +45,7 @@ export async function deploymentTarget(root: string, env: NodeJS.ProcessEnv = pr
   for (const name of files.sort()) hash.update(`src/${name}\0`).update(await readFile(join(root, "src", name)))
   for (const extra of ["package.json", "hooks.json", ".antigravity-plugin/plugin.json"])
     hash.update(`${extra}\0`).update(await readFile(join(root, extra)))
-  const base = join(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "agent-safety-plugin")
+  const base = resolve(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "agent-safety-plugin")
   return join(base, `${version}-${hash.digest("hex").slice(0, 8)}`)
 }
 
