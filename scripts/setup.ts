@@ -210,6 +210,20 @@ export async function cleanBackups(
   return removed
 }
 
+/** 指定された配置先を、設定や控えに触れる前に確認する。 */
+async function validatePackage(target: string, hosts: readonly SetupHost[]): Promise<void> {
+  const directory = await stat(target).catch(() => undefined)
+  if (!directory?.isDirectory()) throw new Error(`配置先が見つからないか、ディレクトリではありません: ${target}`)
+  const required = [
+    ...(hosts.includes("opencode") ? ["index.ts"] : []),
+    ...(hosts.some((host) => host !== "opencode") ? ["hook.ts"] : []),
+  ]
+  for (const file of required) {
+    const path = join(target, "src", file)
+    if (!(await stat(path).catch(() => undefined))?.isFile()) throw new Error(`配置先にプログラムがありません: ${path}`)
+  }
+}
+
 async function deployPackage(root: string, skipCheck: boolean): Promise<string> {
   if (!skipCheck) {
     await run(process.execPath, [join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit"], {
@@ -267,6 +281,8 @@ async function main(): Promise<void> {
   if (agyMode !== "plugin" && agyMode !== "hooks")
     throw new Error("--agy-mode は plugin か hooks を指定してください")
 
+  if (values.package === "") throw new Error("--package に配置先を指定してください")
+
   const root = resolve(import.meta.dirname, "..")
   const selected = parseHosts(values.only) ?? (await detectHosts())
   if (selected.length === 0) {
@@ -280,6 +296,7 @@ async function main(): Promise<void> {
     : values["dry-run"]
       ? await deploymentTarget(root)
       : await deployPackage(root, values["skip-check"])
+  if (values.package !== undefined) await validatePackage(target, selected)
   console.log(`配置先: ${target}`)
 
   const commonHookArgs = [
@@ -312,6 +329,7 @@ async function main(): Promise<void> {
       else {
         console.log("  agy CLI が使える場合:")
         show("agy", ["plugin", "install", target])
+        if (values.config) console.log("  --config はフック登録の場合のみ使用されます（プラグイン導入には引き渡されません）")
         console.log("  重複した hooks.json の登録を外す")
         if (registerAgyStatus) show("hooks.ts", agyStatusArgs)
         console.log("  agy CLI が使えない場合:")

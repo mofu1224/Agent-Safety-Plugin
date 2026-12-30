@@ -69,8 +69,11 @@ test("setup --dry-run: 指定された環境、配置先、表示・設定・控
   const dir = await mkdtemp(join(tmpdir(), "safety-setup-preview-"))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const { env, configs } = await fixture(dir)
-  const before = (await readdir(dir, { recursive: true })).sort()
   const target = join(dir, "with spaces", "plugin")
+  await mkdir(join(target, "src"), { recursive: true })
+  await writeFile(join(target, "src", "index.ts"), "")
+  await writeFile(join(target, "src", "hook.ts"), "")
+  const before = (await readdir(dir, { recursive: true })).sort()
   const config = join(dir, "review.json")
   const { stdout } = await run(process.execPath, [setup, "--dry-run", "--only", "opencode,agy", "--package", target,
     "--config", config, "--observe", "--adopt", "--agy-mode", "hooks", "--no-agy-status", "--no-backup"], { env })
@@ -90,13 +93,15 @@ test("setup --dry-run: --no-status は全ホストの表示登録を省き、agy
   const { env } = await fixture(dir)
   const before = (await readdir(dir, { recursive: true })).sort()
   const target = await deploymentTarget(root, env)
-  const { stdout } = await run(process.execPath, [setup, "--dry-run", "--no-status", "--skip-check"], { env })
+  const config = join(dir, "review.json")
+  const { stdout } = await run(process.execPath, [setup, "--dry-run", "--no-status", "--skip-check", "--config", config], { env })
   for (const host of ["claude", "codex", "agy"]) {
-    assert.ok(stdout.includes(JSON.stringify([host, "--package", target, "--no-status"])))
+    assert.ok(stdout.includes(JSON.stringify([host, "--package", target, "--config", config, "--no-status"])))
   }
   assert.match(stdout, /事前検査: 省略/)
   assert.match(stdout, /agy CLI が使える場合/)
   assert.match(stdout, /agy CLI が使えない場合/)
+  assert.match(stdout, /--config はフック登録の場合のみ使用/)
   assert.doesNotMatch(stdout, /--status-only/)
   assert.deepEqual((await readdir(dir, { recursive: true })).sort(), before)
 })
@@ -119,4 +124,29 @@ test("setup: dry-run を外すと従来通り、指定したホストにだけ�
   assert.ok(registered.hooks.PreToolUse.length > 0)
   assert.equal(registered.statusLine, undefined)
   await assert.rejects(readFile(codexHooks, "utf8"), { code: "ENOENT" })
+})
+
+
+test("setup: 存在しない・不完全な配置先は dry-run と本番の両方で、設定に触れる前に止める", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "safety-setup-preview-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { env, configs } = await fixture(dir)
+  const missing = join(dir, "missing")
+  const incomplete = join(dir, "incomplete")
+  const regularFile = join(dir, "file.txt")
+  await mkdir(join(incomplete, "src"), { recursive: true })
+  await writeFile(join(incomplete, "src", "index.ts"), "")
+  await writeFile(regularFile, "not a directory")
+  const before = (await readdir(dir, { recursive: true })).sort()
+  for (const mode of [[], ["--dry-run"]]) {
+    for (const target of [missing, incomplete, regularFile, ""]) {
+      await assert.rejects(
+        run(process.execPath, [setup, "--only", "opencode,claude", "--package", target, "--clean", "--clean-backups", ...mode], { env }),
+        (error: unknown) => typeof error === "object" && error !== null && "stderr" in error &&
+          /配置先が見つからない|配置先にプログラムがありません|--package に配置先を指定/.test(String(error.stderr)),
+      )
+      assert.deepEqual((await readdir(dir, { recursive: true })).sort(), before)
+      for (const [path, text] of configs) assert.equal(await readFile(path, "utf8"), text)
+    }
+  }
 })
