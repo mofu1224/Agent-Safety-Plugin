@@ -212,7 +212,7 @@ OpenRouterを使う場合は、`/connect` で接続したうえで、データ�
 
 CLIから規則の出所が通知されないため、Markdownのエージェント設定、動的な規則、起動引数や複雑なパターンなどは判別できない場合があります。必ずCLIの確認を残す場合は `resolveAsk: false` を指定してください。
 
-監査記録は `$XDG_STATE_HOME/agent-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。
+監査記録は `$XDG_STATE_HOME/agent-safety-plugin/audit.jsonl` に書きます。未設定時は `~/.local/state` を使います。 記録が5 MiBを超えると直前の世代を `audit.jsonl.1` に移して続けます。複数のCLIが同時に書くときは回転を1つに絞り、回転できない場合も追記を続けます。異常終了で古い回転用の印が残っても、安全に回収できる場合は次の書き込みで回転を再開します。
 
 ## 外部へ送る情報
 
