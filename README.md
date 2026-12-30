@@ -270,6 +270,7 @@ CLIから規則の出所が通知されないため、Markdownのエージェン
 npm run setup
 ```
 
+- `npm run setup -- --dry-run` で変更前に配置先・対象環境・登録予定・設定ファイル候補・削除の有無を確認できます。`--only` などと併用できます。検査、配置、登録、控え作成、削除は実行しません。agy のプラグイン導入とフック登録は、CLI の利用可否に応じた両方の予定を表示します。
 - `--only opencode,claude,codex,agy` で対象を絞れます。
 - `--agy-mode hooks` を付けると、Antigravity CLI で `agy plugin install` の代わりに `~/.gemini/config/hooks.json` へ登録します。
 - `--no-status` で表示登録を省き、`--no-backup` で控えを省けます。

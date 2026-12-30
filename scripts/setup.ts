@@ -6,7 +6,7 @@
  *   npm run setup [-- --package <配置先>] [--only opencode,claude,codex,agy]
  *                 [--agy-mode plugin|hooks] [--config <審査の設定ファイル>]
  *                 [--no-status] [--no-agy-status] [--no-backup]
- *                 [--clean] [--clean-backups] [--observe] [--adopt] [--skip-check]
+ *                 [--clean] [--clean-backups] [--observe] [--adopt] [--skip-check] [--dry-run]
  */
 import { execFile } from "node:child_process"
 import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
@@ -16,6 +16,7 @@ import { parseArgs, promisify } from "node:util"
 import { auditPath } from "../src/audit.ts"
 import { isMain } from "../src/hosts/main.ts"
 import { changeAgyHooks, hasPlugin } from "./settings.ts"
+import { deploymentTarget } from "./deploy.ts"
 
 const run = promisify(execFile)
 
@@ -259,6 +260,7 @@ async function main(): Promise<void> {
       observe: { type: "boolean", default: false },
       adopt: { type: "boolean", default: false },
       "skip-check": { type: "boolean", default: false },
+      "dry-run": { type: "boolean", default: false },
     },
   })
   const agyMode = values["agy-mode"]
@@ -272,11 +274,13 @@ async function main(): Promise<void> {
     return
   }
 
-  const target = values.package ? resolve(values.package) : await deployPackage(root, values["skip-check"])
+  // 確認だけの場合も実際の配置と同じ計算をする。検査・配置・登録のプロセスは起動しない。
+  const target = values.package
+    ? resolve(values.package)
+    : values["dry-run"]
+      ? await deploymentTarget(root)
+      : await deployPackage(root, values["skip-check"])
   console.log(`配置先: ${target}`)
-
-  const backed = values["no-backup"] ? undefined : await backupConfigs(selected)
-  if (backed) console.log(`設定の控え: ${backed}`)
 
   const commonHookArgs = [
     "--package",
@@ -285,13 +289,52 @@ async function main(): Promise<void> {
     ...(values["no-status"] ? ["--no-status"] : []),
   ]
 
+  const modeArgs = [values.observe ? "observe" : "enforce", "--package", target, ...(values.adopt ? ["--adopt"] : [])]
+  const agyArgs = [
+    "agy",
+    "--package",
+    target,
+    ...(values.config ? ["--config", resolve(values.config)] : []),
+    ...(values["no-status"] || values["no-agy-status"] ? ["--no-status"] : []),
+  ]
+  const agyStatusArgs = ["agy", "--status-only", "--package", target]
+  const registerAgyStatus = !values["no-status"] && !values["no-agy-status"]
+
+  if (values["dry-run"]) {
+    console.log("--- セットアップ予定（--dry-run: 変更は行いません） ---")
+    console.log(values.package ? "既存の配置先を使用" : `自動配置（事前検査: ${values["skip-check"] ? "省略" : "実行"}）`)
+    const show = (script: string, args: readonly string[]) => console.log(`  ${script} ${JSON.stringify(args)}`)
+    for (const host of selected) {
+      console.log(`[PLAN] ${host}`)
+      if (host === "opencode") show("mode.ts", modeArgs)
+      else if (host === "claude" || host === "codex") show("hooks.ts", [host, ...commonHookArgs])
+      else if (agyMode === "hooks") show("hooks.ts", agyArgs)
+      else {
+        console.log("  agy CLI が使える場合:")
+        show("agy", ["plugin", "install", target])
+        console.log("  重複した hooks.json の登録を外す")
+        if (registerAgyStatus) show("hooks.ts", agyStatusArgs)
+        console.log("  agy CLI が使えない場合:")
+        show("hooks.ts", agyArgs)
+      }
+      console.log("  設定ファイル候補:")
+      for (const file of backupTargets([host])) console.log(`    ${file}`)
+    }
+    console.log(`設定の控え: ${values["no-backup"] ? "作成しない" : "作成する（存在する設定のみ）"}`)
+    console.log(`旧版の削除: ${values.clean ? "全環境の更新後に実施（使用中の版は残す）" : "行わない"}`)
+    console.log(`古い控えの削除: ${values["clean-backups"] ? "全環境の更新後に実施" : "行わない"}`)
+    return
+  }
+
+  const backed = values["no-backup"] ? undefined : await backupConfigs(selected)
+  if (backed) console.log(`設定の控え: ${backed}`)
+
   const results: { host: SetupHost; status: string; detail: string }[] = []
   let failures = 0
 
   for (const host of selected) {
     try {
       if (host === "opencode") {
-        const modeArgs = [values.observe ? "observe" : "enforce", "--package", target, ...(values.adopt ? ["--adopt"] : [])]
         const out = await runNode(root, "mode.ts", modeArgs)
         results.push({ host, status: statusOf(out || "設定完了"), detail: out || "設定完了" })
       } else if (host === "claude" || host === "codex") {
@@ -306,9 +349,9 @@ async function main(): Promise<void> {
           })
           const notes = [stdout.trim()].filter(Boolean)
           if (await removeDuplicateAgyHooks()) notes.push("重複していた hooks.json の登録を外しました")
-          if (!values["no-status"] && !values["no-agy-status"]) {
+          if (registerAgyStatus) {
             try {
-              const st = await runNode(root, "hooks.ts", ["agy", "--status-only", "--package", target])
+              const st = await runNode(root, "hooks.ts", agyStatusArgs)
               if (st) notes.push(st)
             } catch (error) {
               const reason = error instanceof Error ? error.message : String(error)
@@ -320,13 +363,6 @@ async function main(): Promise<void> {
           }
           results.push({ host, status: statusOf(notes.join("\n")), detail: notes.join("\n") })
         } else {
-          const agyArgs = [
-            "agy",
-            "--package",
-            target,
-            ...(values.config ? ["--config", resolve(values.config)] : []),
-            ...(values["no-status"] || values["no-agy-status"] ? ["--no-status"] : []),
-          ]
           const out = await runNode(root, "hooks.ts", agyArgs)
           results.push({ host, status: statusOf(out || "登録完了"), detail: out || "登録完了" })
         }

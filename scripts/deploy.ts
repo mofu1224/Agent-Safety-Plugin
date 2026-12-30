@@ -34,8 +34,8 @@ export function deployedAgyHooks(
   return `${JSON.stringify(parsed, null, 2)}\n`
 }
 
-async function main(): Promise<void> {
-  const root = resolve(import.meta.dirname, "..")
+/** 配置先の計算だけを行う。ファイルは変更しない。 */
+export async function deploymentTarget(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string }
   // 写すものすべて（src の全ファイルと設定・マニフェスト）から作る。exports やフック定義だけを変えても、別の配置になる。
   const hash = createHash("sha256")
@@ -45,8 +45,13 @@ async function main(): Promise<void> {
   for (const name of files.sort()) hash.update(`src/${name}\0`).update(await readFile(join(root, "src", name)))
   for (const extra of ["package.json", "hooks.json", ".antigravity-plugin/plugin.json"])
     hash.update(`${extra}\0`).update(await readFile(join(root, extra)))
-  const base = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "agent-safety-plugin")
-  const target = join(base, `${version}-${hash.digest("hex").slice(0, 8)}`)
+  const base = join(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "agent-safety-plugin")
+  return join(base, `${version}-${hash.digest("hex").slice(0, 8)}`)
+}
+
+async function main(): Promise<void> {
+  const root = resolve(import.meta.dirname, "..")
+  const target = await deploymentTarget(root)
 
   if (await stat(target).catch(() => undefined)) console.log(`配置済みです: ${target}`)
   else {
