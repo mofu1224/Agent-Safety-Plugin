@@ -5,6 +5,7 @@
  *   node src/status-server.ts
  */
 import { homedir } from "node:os"
+import { posix, win32 } from "node:path"
 import { createInterface } from "node:readline"
 import { currentView, statusPath } from "./hosts/board.ts"
 import { isMain } from "./hosts/main.ts"
@@ -23,6 +24,20 @@ const string = (value: unknown) => (typeof value === "string" && value !== "" ? 
 const COLORS = { info: "status-metadata", success: "green", warning: "yellow", error: "red" } as const satisfies Record<Tone, string>
 const text = (color: string, value: string) => ({ type: "text", props: { color }, children: [value] })
 
+/** ホームとその子だけを ~ で表示する。実行環境とは別のOSのパスでも同じように扱う。 */
+function displayDirectory(cwd: string, home: string): string {
+  const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(home)
+  const paths = windows ? win32 : posix
+  if (!paths.isAbsolute(home) || !paths.isAbsolute(cwd)) return cwd
+  // Windows のドライブを省いた絶対パスは、ホームと同じドライブだと仮定しない。
+  if (windows && !/^[A-Za-z]:[\\/]|^[/\\]{2}/.test(cwd)) return cwd
+  const relative = paths.relative(home, cwd)
+  if (relative === "") return "~"
+  if (paths.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${paths.sep}`)) return cwd
+  // 呼び出し元が / 区切りで表している Windows パスは、表示でも / を使う。
+  return windows && !cwd.includes("\\") ? `~/${relative.replaceAll("\\", "/")}` : `~${paths.sep}${relative}`
+}
+
 /**
  * 表示元を差し替えると、Codexの標準の項目は消える。選ばれている項目（status_line）のうち、
  * 渡された情報から作れるものを1行目に残す。
@@ -37,16 +52,12 @@ export function builtinItems(state: Json, home = homedir()): { color: string; va
   const raw = context.used_percentage
   const used = typeof raw === "number" && Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : undefined
   const cwd = string(record(thread.workspace).cwd)
-  // Windowsのパスは、区切り（\ と /）と大文字・小文字の違いを同じとみなす。
-  const windows = /^([A-Za-z]:)?[\\/]{1,2}/.test(home) && /^[A-Za-z]:|^\\\\/.test(home)
-  const same = (path: string) => (windows ? path.replaceAll("/", "\\").toLowerCase() : path)
-  const inside = cwd !== undefined && home !== "" && same(cwd).startsWith(same(home))
   const version = string(record(state.app).cli_version)
   const values: Record<string, [string, string | undefined]> = {
     model: ["status-model", name],
     "model-with-reasoning": ["status-model", name && [name, level].filter(Boolean).join(" ")],
     reasoning: ["status-model", level],
-    "current-dir": ["status-path", inside && /^([\\/]|$)/.test(cwd.slice(home.length)) ? `~${cwd.slice(home.length)}` : cwd],
+    "current-dir": ["status-path", cwd === undefined ? undefined : displayDirectory(cwd, home)],
     "run-state": ["status-state", string(record(thread.agent).state)],
     permissions: ["status-metadata", string(record(thread.permissions).display_name)],
     "context-used": ["status-usage", used === undefined ? undefined : `Context ${used}% used`],
@@ -57,8 +68,8 @@ export function builtinItems(state: Json, home = homedir()): { color: string; va
   }
   const items = record(state.config).statusline_items
   return (Array.isArray(items) ? items : []).flatMap((item) => {
-    const key = String(item)
-    const [color, value] = Object.hasOwn(values, key) ? (values[key] ?? []) : []
+    if (typeof item !== "string") return []
+    const [color, value] = Object.hasOwn(values, item) ? (values[item] ?? []) : []
     return color !== undefined && value !== undefined ? [{ color, value }] : []
   })
 }
