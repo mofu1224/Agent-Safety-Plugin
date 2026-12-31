@@ -160,6 +160,34 @@ test("Claude Codeの1行は、どの幅でもはみ出さず、制御文字を�
   assert.match(wide, /^✗ 拒否 元に戻せない変更（97%）・承認なし（3%） 812ms {2}日本語.*… {2}許可0 拒否1 要確認0$/)
 })
 
+test("端末幅が不正でも既定幅に戻り、過大な幅は表示を制限する", async () => {
+  const view = await currentView(statusPath("claude", "width-limit", env))
+  const normal = statusLine(view, 80)
+  for (const width of [NaN, Infinity, -Infinity, -1, 0, 0.5]) assert.equal(statusLine(view, width), normal)
+  assert.equal(statusLine(view, 15.9), statusLine(view, 15))
+  const large = statusLine(view, 4096)
+  assert.equal(statusLine(view, Number.MAX_VALUE), large)
+  assert.ok(textWidth(stripVTControlCharacters(large)) <= 4092)
+})
+
+test("Claude Code と Antigravity CLI の異常な端末幅を安全に処理する", async () => {
+  for (const host of ["claude", "agy"] as const) {
+    const input = { session_id: "width-limit" }
+    const normal = await renderStatusInput(input, host, env)
+    const fallback = await renderStatusInput(input, host, { ...env, COLUMNS: "40" })
+    for (const width of ["Infinity", "NaN", "-5", "0", "0.5", "invalid"]) {
+      assert.equal(await renderStatusInput(input, host, { ...env, COLUMNS: width }), normal)
+    }
+    for (const width of [Infinity, NaN, -5, 0, 0.5, "80"]) {
+      assert.equal(await renderStatusInput({ ...input, terminal_width: width }, host, { ...env, COLUMNS: "40" }), fallback)
+    }
+    const capped = await renderStatusInput({ ...input, terminal_width: 4096 }, host, env)
+    assert.equal(await renderStatusInput({ ...input, terminal_width: 1e50 }, host, env), capped)
+    assert.equal(await renderStatusInput(input, host, { ...env, COLUMNS: "1e50" }), capped)
+    assert.equal(await renderStatusInput({ ...input, terminal_width: 80 }, host, { ...env, COLUMNS: "40" }), normal)
+  }
+})
+
 test("Codexの部品は、標準の項目を残して2行目に状態を出す", async () => {
   const view = { tone: "success", label: "✓ 許可 安全と判断", command: "npm test", summary: "許可1 拒否0 要確認0" } as const
   const state = {
