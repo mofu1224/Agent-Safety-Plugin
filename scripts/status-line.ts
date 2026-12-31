@@ -8,7 +8,7 @@ import { applyEdits, modify, parse as parseJson, type ParseError } from "jsonc-p
 import { parse as parseToml } from "smol-toml"
 import { TOOL } from "../src/status-server.ts"
 import { isRecord, record, type Json } from "../src/json.ts"
-import { portablePath, windowsShortName, type ShortName } from "./settings.ts"
+import { commandLine, portablePath, windowsShortName, type ShortName } from "./settings.ts"
 
 export interface StatusChange {
   readonly text: string
@@ -23,7 +23,7 @@ export const CODEX_SERVER = "agent-safety-status"
 /**
  * Claude Codeの statusLine のコマンド。WindowsではGit Bash（なければPowerShell）で動くので、
  * どちらでも同じ意味になる書き方にする。Windowsでは引用符を使わず、空白などを含むフォルダは 8.3 形式の短い名前にする
- * （PATH の node に頼らない）。それ以外では、区切りは /、空白などは一重引用符で囲む。
+ * （PATH の node に頼らない）。それ以外では sh の引用を使い、絶対パスをそのまま渡す。
  */
 export function claudeCommand(
   node: string,
@@ -32,12 +32,7 @@ export function claudeCommand(
   shortName: ShortName = windowsShortName,
 ): string {
   if (platform === "win32") return `${portablePath(node, shortName)} ${portablePath(script, shortName)} ${MARK}`
-  const slashed = (path: string) => path.replaceAll("\\", "/")
-  const plain = (path: string) => /^[\w./:@+-]+$/.test(path)
-  if (script.includes("'")) throw new Error("配置先のパスに ' があるため、表示を登録できません")
-  // 引用符で囲んだ文字列は、PowerShellではコマンドにならない。囲む必要があるなら PATH の node を使う。
-  const program = plain(slashed(node)) ? slashed(node) : "node"
-  return `${program} ${plain(slashed(script)) ? slashed(script) : `'${slashed(script)}'`} ${MARK}`
+  return commandLine([node, script, MARK], platform, shortName)
 }
 
 /** command が undefined なら外す。 */
@@ -74,11 +69,7 @@ export function agyCommand(
   shortName: ShortName = windowsShortName,
 ): string {
   if (platform === "win32") return `${portablePath(node, shortName)} ${portablePath(script, shortName)} agy ${MARK}`
-  const slashed = (path: string) => path.replaceAll("\\", "/")
-  const plain = (path: string) => /^[\w./:@+-]+$/.test(path)
-  if (script.includes("'")) throw new Error("配置先のパスに ' があるため、表示を登録できません")
-  const program = plain(slashed(node)) ? slashed(node) : "node"
-  return `${program} ${plain(slashed(script)) ? slashed(script) : `'${slashed(script)}'`} agy ${MARK}`
+  return commandLine([node, script, "agy", MARK], platform, shortName)
 }
 
 /** Antigravity CLIの settings.json の statusLine を登録（外す）。標準の表示を残すため stack_with_default を有効にする。 */
