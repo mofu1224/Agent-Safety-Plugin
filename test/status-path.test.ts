@@ -20,14 +20,14 @@ test("Codex表示: POSIXのホーム、ルート、末尾区切りと境界を�
 })
 
 test("Codex表示: Windowsの大小文字、区切り、ドライブ、UNCの境界を扱う", () => {
-  const home = "C:\\Users\\mofu\\"
-  assert.equal(directory(home, "c:/users/mofu"), "~")
-  assert.equal(directory(home, "c:/users/mofu/work"), "~/work")
-  assert.equal(directory(home, "C:\\Users\\mofu\\work"), "~\\work")
+  const home = "C:\\Users\\me\\"
+  assert.equal(directory(home, "c:/users/me"), "~")
+  assert.equal(directory(home, "c:/users/me/work"), "~/work")
+  assert.equal(directory(home, "C:\\Users\\me\\work"), "~\\work")
   assert.equal(directory("C:\\", "C:\\work"), "~\\work")
-  assert.equal(directory(home, "C:\\Users\\mofu2"), "C:\\Users\\mofu2")
-  assert.equal(directory(home, "D:\\Users\\mofu"), "D:\\Users\\mofu")
-  assert.equal(directory(home, "\\Users\\mofu"), "\\Users\\mofu")
+  assert.equal(directory(home, "C:\\Users\\me2"), "C:\\Users\\me2")
+  assert.equal(directory(home, "D:\\Users\\me"), "D:\\Users\\me")
+  assert.equal(directory(home, "\\Users\\me"), "\\Users\\me")
   assert.equal(directory("\\\\server\\share\\", "\\\\SERVER\\share\\work"), "~\\work")
   assert.equal(directory("\\\\server\\share", "\\\\server\\other\\work"), "\\\\server\\other\\work")
 })
