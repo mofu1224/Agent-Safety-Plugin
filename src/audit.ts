@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto"
-import { appendFile, lstat, mkdir, open, rename, rm, stat, type FileHandle } from "node:fs/promises"
+import { lstat, mkdir, open, rename, rm, stat, type FileHandle } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { appendJsonLine } from "./jsonl.ts"
 import { redact } from "./redact.ts"
 import type { Operation, Verdict } from "./types.ts"
 
@@ -175,6 +176,6 @@ export class Audit {
     await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 })
     // 回転に失敗しても、審査の記録は追記する。
     await rotateIfLarge(this.#path).catch(() => {})
-    await appendFile(this.#path, `${line}\n`, { mode: 0o600 })
+    await appendJsonLine(this.#path, line)
   }
 }

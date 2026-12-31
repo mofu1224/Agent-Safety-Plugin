@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { auditPath } from "../audit.ts"
 import type { Method } from "../config.ts"
 import { isRecord } from "../json.ts"
+import { appendJsonLine } from "../jsonl.ts"
 import { isStatus, oneLine, type Status } from "../status.ts"
 import { EMPTY, render, STATE_LABELS, update, type Board, type View } from "../view.ts"
 import type { Host } from "./input.ts"
@@ -52,7 +53,7 @@ export class StatusLog {
   }
 
   write(status: Status & Partial<Pick<Recorded, "digest" | "event">>, at = Date.now()): void {
-    const line = `${JSON.stringify({ at, ...status })}\n`
+    const line = JSON.stringify({ at, ...status })
     this.#queue = this.#queue.then(() => this.#append(line)).catch(() => {})
   }
 
@@ -69,7 +70,7 @@ export class StatusLog {
       await prune(folder, Date.now())
     } else if (known.size > COMPACT_BYTES) await compact(this.path).catch(() => {})
     await waitUnlocked(this.path)
-    await appendFile(this.path, line, { mode: 0o600 })
+    await appendJsonLine(this.path, line)
   }
 }
 
@@ -104,23 +105,6 @@ async function prune(folder: string, now: number): Promise<void> {
   }
 }
 
-/** 行を読む。書きかけや形の合わない行は飛ばす。 */
-function parseLines(text: string): Recorded[] {
-  const items: Recorded[] = []
-  for (const line of text.split("\n")) {
-    if (line === "") continue
-    let item: unknown
-    try {
-      item = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (!isRecord(item) || typeof item.at !== "number" || !isStatus(item)) continue
-    items.push(item as unknown as Recorded)
-  }
-  return items
-}
-
 /** 件数をまとめた行。まとめ直した記録の先頭に置く。 */
 interface Totals {
   readonly at: number
@@ -128,9 +112,24 @@ interface Totals {
 }
 const isTotals = (value: unknown): value is Totals =>
   isRecord(value) &&
-  typeof value.at === "number" &&
+  Number.isFinite(value.at) &&
   isRecord(value.totals) &&
-  ["allow", "ask", "deny"].every((key) => typeof (value.totals as Record<string, unknown>)[key] === "number")
+  ["allow", "ask", "deny"].every((key) => {
+    const count = (value.totals as Record<string, unknown>)[key]
+    return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+  })
+
+function parseLine(line: string): Recorded | Totals | undefined {
+  try {
+    const item: unknown = JSON.parse(line)
+    if (!isRecord(item)) return undefined
+    if ("totals" in item) return isTotals(item) ? item : undefined
+    if (Number.isFinite(item.at) && isStatus(item)) return item as unknown as Recorded
+  } catch {
+    // 書きかけの行は表示や許可の再利用に使わない。
+  }
+  return undefined
+}
 
 /** start から末尾までの、書き終わった行。読み終えた位置も返す。 */
 async function readComplete(file: FileHandle, start: number): Promise<{ text: string; end: number }> {
@@ -199,20 +198,15 @@ function build(text: string): Board {
   let board = EMPTY
   for (const line of text.split("\n")) {
     if (line === "") continue
-    let item: unknown
-    try {
-      item = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (isTotals(item)) {
+    const item = parseLine(line)
+    if (!item) continue
+    if ("totals" in item) {
       const { allow, ask, deny } = item.totals
       board = { ...board, counts: { allow: board.counts.allow + allow, ask: board.counts.ask + ask, deny: board.counts.deny + deny } }
       continue
     }
-    const [status] = parseLines(line)
     // 画面を崩す制御文字を、表示の側でも取り除く。
-    if (status) board = update(board, { ...status, command: oneLine(status.command), reason: oneLine(status.reason) }, status.at)
+    board = update(board, { ...item, command: oneLine(item.command), reason: oneLine(item.reason) }, item.at)
   }
   return board
 }
@@ -224,15 +218,21 @@ async function readTail(path: string): Promise<string> {
   try {
     const { size } = await file.stat()
     const start = Math.max(0, size - READ_BYTES)
-    const buffer = Buffer.alloc(size - start)
-    await file.read(buffer, 0, buffer.length, start)
-    const text = buffer.toString("utf8")
+    // 読み始めがちょうど行頭かを判別するため、直前の1バイトも含める。
+    const offset = Math.max(0, start - 1)
+    const buffer = Buffer.alloc(size - offset)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+    if (bytesRead !== buffer.length) return ""
+    const text = buffer.toString("utf8", 0, bytesRead)
     if (start === 0) return text
     // まとめ直した記録の件数の行は先頭にあるので、末尾だけを読むときも足す。
     const head = Buffer.alloc(Math.min(4096, start))
     await file.read(head, 0, head.length, 0)
     const first = head.toString("utf8").split("\n")[0] ?? ""
-    return `${first}\n${text.slice(text.indexOf("\n") + 1)}`
+    const boundary = text.indexOf("\n")
+    const headItem = parseLine(first)
+    const prefix = headItem && "totals" in headItem ? `${first}\n` : ""
+    return boundary < 0 ? prefix : prefix + text.slice(boundary + 1)
   } finally {
     await file.close()
   }
@@ -245,11 +245,21 @@ export async function readBoard(path: string): Promise<Board> {
 
 /** 同じ操作を、直前の PreToolUse で許可していれば、その理由を返す。 */
 export async function recentVerdict(path: string, digest: string, now: number): Promise<string | undefined> {
-  const items = parseLines(await readTail(path))
-  const hit = items.findLast((item) => item.digest === digest && item.event === "PreToolUse" && item.state !== "reviewing")
-  return hit && hit.state === "allow" && hit.mode === "enforce" && now - hit.at >= 0 && now - hit.at < REUSE_MS
-    ? hit.reason
-    : undefined
+  const text = await readTail(path)
+  if (!text.endsWith("\n")) return undefined
+  for (let end = text.length - 1; end > 0;) {
+    const previous = text.lastIndexOf("\n", end - 1)
+    const line = text.slice(previous + 1, end)
+    end = previous
+    if (!line) continue
+    const item = parseLine(line)
+    // 読めない行が新しい拒否結果かもしれないので、それ以前の許可は使わない。
+    if (!item || "totals" in item || typeof item.digest !== "string" || !item.event) return undefined
+    if (item.digest !== digest) continue
+    if (item.event !== "PreToolUse" || item.state !== "allow" || item.mode !== "enforce") return undefined
+    return now - item.at >= 0 && now - item.at < REUSE_MS ? item.reason : undefined
+  }
+  return undefined
 }
 
 /** まだ審査がないときの表示。フックが動いているとは限らないので、待機中とは書かない。 */

@@ -174,7 +174,7 @@ export async function handle(host: Host, raw: unknown, options: HookOptions = {}
     const reviewed =
       !targeted && operation.action === "edit" && insideWorkspace(target.resources, input.cwd)
         ? WORKSPACE_EDIT
-        : await review(deps, input.session_id, operation, (stage) => notify("reviewing", STAGE_LABELS[stage], ""))
+        : await review(deps, input.session_id, operation, (stage) => notify("reviewing", STAGE_LABELS[stage], "", { digest, event }))
     // 長すぎて審査できないものは、対象外の操作なら拒否せず、これまでどおり人に尋ねる。
     const verdict = !targeted && reviewed === TOO_LONG ? failure("長すぎて審査できない操作") : reviewed
     if (deps.detected.method !== undefined && deps.detected.method !== known) await saveMethod(methods, model, deps.detected.method)
