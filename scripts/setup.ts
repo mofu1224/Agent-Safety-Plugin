@@ -16,7 +16,7 @@ import { parseArgs, promisify } from "node:util"
 import { auditPath } from "../src/audit.ts"
 import { isMain } from "../src/hosts/main.ts"
 import { changeAgyHooks, hasPlugin } from "./settings.ts"
-import { deploymentTarget } from "./deploy.ts"
+import { deploy, deploymentTarget } from "./deploy.ts"
 
 const run = promisify(execFile)
 
@@ -306,10 +306,7 @@ async function deployPackage(root: string, skipCheck: boolean): Promise<string> 
     })
     await run(process.execPath, ["--test", "test/**/*.test.ts"], { cwd: root, windowsHide: true })
   }
-  const { stdout } = await run(process.execPath, [join(root, "scripts", "deploy.ts")], { windowsHide: true })
-  const match = /^配置(?:済みです|しました):\s*(.+)$/m.exec(stdout)
-  if (!match?.[1]) throw new Error("配置先のパスを deploy.ts の出力から取得できませんでした")
-  return match[1].trim()
+  return (await deploy(root)).target
 }
 
 async function hasAgyCli(): Promise<boolean> {

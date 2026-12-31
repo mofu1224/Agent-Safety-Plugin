@@ -195,6 +195,44 @@ test("setup: 自動配置先に不完全なキャッシュがあれば、設定�
   }
 })
 
+test("自動配置: 同時に起動しても他の一時フォルダを壊さず同じ配置先を使える", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "safety-deploy-parallel-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { env } = await fixture(dir)
+  const target = await deploymentTarget(root, env)
+  const other = `${target}.tmp`
+  await mkdir(other)
+  await writeFile(join(other, "keep"), "in use")
+  const results = await Promise.allSettled(Array.from({ length: 5 }, () =>
+    run(process.execPath, [join(root, "scripts/deploy.ts")], { env, windowsHide: true })))
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason
+    assert.ok(result.value.stdout.includes(target))
+  }
+  assert.equal(await readFile(join(other, "keep"), "utf8"), "in use")
+  assert.deepEqual((await readdir(dirname(target))).sort(), ["1.0.0-12345678", basename(target), basename(other)].sort())
+  for (const name of ["src/review.ts", "src/hook.ts", "package.json"])
+    assert.deepEqual(await readFile(join(target, name)), await readFile(join(root, name)))
+})
+
+test("自動配置: キャッシュ内のモジュールが壊れていたら登録前に止め、既存の設定を保つ", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "safety-deploy-damaged-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { env, configs } = await fixture(dir)
+  const target = await deploymentTarget(root, env)
+  await run(process.execPath, [join(root, "scripts/deploy.ts")], { env })
+  const damaged = join(target, "src", "review.ts")
+  await writeFile(damaged, "")
+  const before = (await readdir(dir, { recursive: true })).sort()
+  for (const flags of [["--dry-run"], []]) {
+    await assert.rejects(run(process.execPath, [setup, "--only", "claude", "--skip-check", "--clean", ...flags], { env }),
+      (error: unknown) => error instanceof Error && error.message.includes("review.ts"))
+    assert.deepEqual((await readdir(dir, { recursive: true })).sort(), before)
+    for (const [path, text] of configs) assert.equal(await readFile(path, "utf8"), text)
+    assert.equal(await readFile(damaged, "utf8"), "")
+  }
+})
+
 test("setup --dry-run: 自動配置先の親が通常ファイルなら未配置と誤認しない", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "safety-setup-preview-"))
   t.after(() => rm(dir, { recursive: true, force: true }))
