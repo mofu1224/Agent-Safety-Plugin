@@ -352,6 +352,7 @@ async function main(): Promise<void> {
     throw new Error("--agy-mode は plugin か hooks を指定してください")
 
   if (values.package === "") throw new Error("--package に配置先を指定してください")
+  if (values.config === "") throw new Error("--config に設定ファイルのパスを指定してください")
 
   const root = resolve(import.meta.dirname, "..")
   const selected = parseHosts(values.only) ?? (await detectHosts())
