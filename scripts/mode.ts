@@ -49,7 +49,7 @@ async function findConfig(): Promise<string> {
 async function packagePath(): Promise<string | undefined> {
   if (values.package === undefined) return undefined
   const path = resolve(values.package)
-  if (!(await stat(join(path, "src", "index.ts")).catch(() => undefined)))
+  if (!(await stat(join(path, "src", "index.ts")).catch(() => undefined))?.isFile())
     throw new Error(`配置先にプラグインがありません: ${path}`)
   return path.replaceAll("\\", "/")
 }
@@ -64,7 +64,11 @@ async function checkVersion(config: string, text: string) {
 }
 
 async function main() {
-  if (mode !== "enforce" && mode !== "observe") throw new Error("enforce か observe を指定してください")
+  if (positionals.length !== 1 || (mode !== "enforce" && mode !== "observe"))
+    throw new Error("enforce か observe のいずれか1つを指定してください")
+  for (const name of ["package", "config"] as const) {
+    if (values[name] === "") throw new Error(`--${name} にパスを指定してください`)
+  }
   // リンクで管理している設定は、リンク先を書き換える。
   const path = await realpath(await findConfig())
   const before = await readFile(path, "utf8")

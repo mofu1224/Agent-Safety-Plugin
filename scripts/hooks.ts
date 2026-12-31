@@ -80,8 +80,11 @@ async function write({ path, text: before }: Source, changed: string): Promise<b
 }
 
 async function main() {
-  if (host !== "claude" && host !== "codex" && host !== "agy")
-    throw new Error("claude、codex、agy のいずれかを指定してください")
+  if (positionals.length !== 1 || (host !== "claude" && host !== "codex" && host !== "agy"))
+    throw new Error("claude、codex、agy のいずれか1つを指定してください")
+  for (const name of ["package", "config", "file", "status-file"] as const) {
+    if (values[name] === "") throw new Error(`--${name} にパスを指定してください`)
+  }
   if (values["no-status"] && values["status-only"])
     throw new Error("--no-status と --status-only は同時に指定できません")
   const root = resolve(values.package ?? join(import.meta.dirname, ".."))
@@ -92,7 +95,7 @@ async function main() {
   if (!remove) {
     const required = statusOnly ? [display] : values["no-status"] ? [script] : [script, display]
     for (const path of required)
-      if (!(await stat(path).catch(() => undefined))) throw new Error(`プログラムがありません: ${path}`)
+      if (!(await stat(path).catch(() => undefined))?.isFile()) throw new Error(`プログラムがありません: ${path}`)
   }
   const config = values.config === undefined ? undefined : resolve(values.config)
 
