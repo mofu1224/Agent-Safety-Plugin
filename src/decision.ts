@@ -26,6 +26,13 @@ export interface DecisionOptions {
   readonly retryDelayMs?: number
 }
 
+/** AbortSignal.timeout だけでは、他の処理がないフックが結果を返す前に終了する。 */
+export function createDeadline(ms: number) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
+
 /** 全質問の確率を返す。1つでも欠ければ失敗とする。 */
 export async function askModel(
   api: DecisionApi,
@@ -34,8 +41,9 @@ export async function askModel(
   options: DecisionOptions,
   deadline?: AbortSignal,
 ): Promise<Record<string, number>> {
-  const timeout = AbortSignal.timeout(options.timeoutMs)
-  const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout
+  if (deadline?.aborted || options.timeoutMs <= 0) throw new Error("時間切れ")
+  const timeout = createDeadline(options.timeoutMs)
+  const signal = deadline ? AbortSignal.any([deadline, timeout.signal]) : timeout.signal
   // 先に答えが出たら、残りの要求を止める。
   const finished = new AbortController()
   const requests = AbortSignal.any([signal, finished.signal])
@@ -64,6 +72,7 @@ export async function askModel(
     const { answers } = await withSignal(hedge(attempt, options.timeoutMs / 2, requests), signal, () => last)
     return readAnswers(answers, questions)
   } finally {
+    timeout.clear()
     finished.abort()
   }
 }

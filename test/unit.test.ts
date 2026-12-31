@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { Buffer } from "node:buffer"
+import { execFile } from "node:child_process"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { promisify } from "node:util"
 import { Audit, auditPath } from "../src/audit.ts"
 import { ShellCalls } from "../src/calls.ts"
 import { DEFAULT_ACTIONS, DEFAULT_THRESHOLDS, matchesAction, parseConfig } from "../src/config.ts"
@@ -452,6 +454,39 @@ test("審査: モデルへ秘密値を送らない", async () => {
   await review(deps(api), "s", shell("deploy --token hunter22", { directory: "C:\\Users\\alice\\x" }))
   assert.ok(sent.includes("deploy"))
   assert.ok(!sent.includes("hunter22") && !sent.includes("alice"))
+})
+
+test("審査: ほかに処理のないフックでも会話とモデルの無応答を時間切れとして返す", async () => {
+  // テストランナーのタイマーが残っていると、期限前のプロセス終了を見落とすため別プロセスで試す。
+  const code = `
+    import { review } from ${JSON.stringify(new URL("../src/review.ts", import.meta.url).href)}
+    const pending = () => new Promise(() => {})
+    for (const get of [pending, async () => ({})]) {
+      const verdict = await review({
+        config: ${JSON.stringify(deps(answering({}), 100).config)}, detected: {}, decisions: pending,
+        sessions: { get, messages: async () => [] },
+      }, "s", ${JSON.stringify(shell("make"))})
+      console.log(JSON.stringify(verdict))
+    }`
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code], {
+    windowsHide: true, timeout: 10_000,
+  })
+  const results = stdout.trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(results.length, 2)
+  for (const result of results) {
+    assert.deepEqual([result.effect, result.source], ["ask", "failure"])
+    assert.match(result.reason, /時間切れ/)
+  }
+})
+
+test("呼び出し: すでに中断された審査はモデルに送らない", async () => {
+  const [evidence] = buildEvidence(shell("make"))
+  assert.ok(evidence)
+  let sent = 0
+  const api: DecisionApi = async () => { sent++; return { answers: [] } }
+  const options = { model: { providerID: "p", id: "m" }, timeoutMs: 100 }
+  await assert.rejects(askModel(api, evidence, QUESTIONS, options, AbortSignal.abort()), /時間切れ/)
+  assert.equal(sent, 0)
 })
 
 test("呼び出し: モデル一覧の準備前なら制限時間まで再試行する", async () => {

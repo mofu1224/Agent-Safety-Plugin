@@ -9,7 +9,7 @@ import { parse } from "smol-toml"
 import { agyCommand, changeAgyStatus, changeClaudeStatus, changeCodexStatus, claudeCommand, CODEX_SERVER } from "../scripts/status-line.ts"
 import { backupTargets, cleanBackups, cleanOldVersions, detectHosts, parseHosts, removeDuplicateAgyHooks, statusOf } from "../scripts/setup.ts"
 import { handle } from "../src/hook.ts"
-import { currentView, readBoard, StatusLog, statusPath } from "../src/hosts/board.ts"
+import { currentView, readBoard, recentVerdict, StatusLog, statusPath } from "../src/hosts/board.ts"
 import { respond, statusTree } from "../src/status-server.ts"
 import { renderStatusInput, statusLine } from "../src/statusline.ts"
 import { oneLine, type Status } from "../src/status.ts"
@@ -50,6 +50,65 @@ test("並行する審査の状態を足し合わせ、書きかけの行は飛�
   await Promise.all(logs.map((log) => log.flush()))
   await writeFile(path, `${await readFile(path, "utf8")}{"at":1,"id":"half`)
   assert.deepEqual((await readBoard(path)).counts, { allow: 15, deny: 5, ask: 0 })
+})
+
+test("中断で壊れた行より前の許可を再利用せず、次の結果を独立して記録する", async () => {
+  const path = statusPath("claude", "interrupted", env)
+  const log = new StatusLog(path)
+  const request = { digest: "operation", event: "PreToolUse" }
+  log.write({ ...status(), ...request }, 100)
+  await log.flush()
+  assert.equal(await recentVerdict(path, request.digest, 101), "安全と判断")
+  await writeFile(path, '{"at":102,"id":"half', { flag: "a" })
+  assert.equal(await recentVerdict(path, request.digest, 103), undefined)
+  log.write({ ...status({ state: "deny", reason: "拒否" }), ...request }, 104)
+  await log.flush()
+  assert.equal(await recentVerdict(path, request.digest, 105), undefined)
+  assert.deepEqual((await readBoard(path)).counts, { allow: 1, deny: 1, ask: 0 })
+  log.write({ ...status(), ...request }, 106)
+  await log.flush()
+  assert.equal(await recentVerdict(path, request.digest, 107), "安全と判断")
+})
+
+test("同じ操作の再審査中や設定読込失敗後は、以前の許可を再利用しない", async () => {
+  const path = join(dir, "interrupted-review.jsonl")
+  const log = new StatusLog(path)
+  const request = { digest: "operation", event: "PreToolUse" }
+  log.write({ ...status(), ...request }, 100)
+  log.write({ ...status({ state: "reviewing" }), ...request, digest: "other" }, 101)
+  await log.flush()
+  assert.equal(await recentVerdict(path, request.digest, 102), "安全と判断")
+  log.write({ ...status({ state: "reviewing" }), ...request }, 103)
+  await log.flush()
+  assert.equal(await recentVerdict(path, request.digest, 104), undefined)
+  log.write({ ...status(), ...request }, 105)
+  log.write(status({ state: "ask", source: "failure" }), 106)
+  await log.flush()
+  assert.equal(await recentVerdict(path, request.digest, 107), undefined)
+})
+
+test("壊れた集計行は件数に含めず、直前の許可も使わない", async () => {
+  const path = join(dir, "broken-totals.jsonl")
+  const first = { ...status(), at: 100, digest: "operation", event: "PreToolUse" }
+  await writeFile(path, [
+    JSON.stringify(first),
+    JSON.stringify({ ...first, totals: null }),
+    JSON.stringify({ at: 101, totals: { allow: -1, ask: 0, deny: 0 } }),
+    "",
+  ].join("\n"))
+  assert.deepEqual((await readBoard(path)).counts, { allow: 1, deny: 0, ask: 0 })
+  assert.equal(await recentVerdict(path, first.digest, 102), undefined)
+})
+
+test("大きな記録の先頭の許可を使い回さず、読取範囲の行頭は残す", async () => {
+  const path = join(dir, "large.jsonl")
+  const item = { ...status(), at: 100, event: "PreToolUse" }
+  const first = JSON.stringify({ ...item, digest: "old" })
+  const last = JSON.stringify({ ...item, digest: "current", state: "deny" })
+  const padding = " ".repeat(2 * 1024 * 1024 - Buffer.byteLength(last) - 1)
+  await writeFile(path, `${first}\n${last}${padding}\n`)
+  assert.deepEqual((await readBoard(path)).counts, { allow: 0, deny: 1, ask: 0 })
+  assert.equal(await recentVerdict(path, "old", 101), undefined)
 })
 
 test("審査中は経過時間を、終わったら結果を出し、会話ごとに分ける", async () => {
@@ -111,8 +170,9 @@ test("フックは審査の経過と結果を書き、秘密は伏せる。対�
   const token = `ghp_${"a1B2".repeat(9)}`
   await call("claude", input("hook", "Bash", { command: `make deploy TOKEN=${token}` }))
   const text = await readFile(statusPath("claude", "hook", env), "utf8")
-  const states = text.trim().split("\n").map((line) => JSON.parse(line).state)
-  assert.deepEqual([states.at(0), states.at(-1)], ["reviewing", "allow"])
+  const records = text.trim().split("\n").map((line) => JSON.parse(line))
+  assert.deepEqual([records.at(0).state, records.at(-1).state], ["reviewing", "allow"])
+  assert.ok(records.every(item => item.digest && item.digest === records[0].digest && item.event === "PreToolUse"))
   assert.ok(!text.includes(token))
 
   await call("claude", input("none", "Read", { file_path: "/a" }))

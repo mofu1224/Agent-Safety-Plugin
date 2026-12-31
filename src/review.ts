@@ -1,6 +1,6 @@
 import { DEFAULT_TIMEOUT_MS, type Config, type Method } from "./config.ts"
 import { buildEvidence, MAX_COMMAND, MAX_PARTS, readUserMessages, type SessionReader } from "./context.ts"
-import { askModel, isUnsupported, withSignal, type DecisionApi } from "./decision.ts"
+import { askModel, createDeadline, isUnsupported, withSignal, type DecisionApi } from "./decision.ts"
 import {
   APPROVAL,
   APPROVAL_QUESTIONS,
@@ -82,17 +82,15 @@ async function judgeStages(
   const { model, thresholds, onRisk } = deps.config
   // 方式を切り替えても、審査の始まりから数える（全体で制限時間を超えない）。
   const end = startedAt + (deps.config.timeoutMs ?? DEFAULT_TIMEOUT_MS[method])
-  const left = () => Math.max(1, Math.round(end - performance.now()))
-  const deadline = AbortSignal.timeout(left())
+  const left = () => Math.ceil(end - performance.now())
   const api = method === "text" ? deps.text : deps.decisions
   const ask = async (evidence: readonly Evidence[], questions: readonly Question[]) => {
     // 分けた部分の1つが失敗したら、残りの要求も止める。
     const failed = new AbortController()
-    const signal = AbortSignal.any([deadline, failed.signal])
     // 残り時間の半分で応答がなければ、もう1つ要求を出す。
     const options = { model, timeoutMs: left() }
     try {
-      return await Promise.all(evidence.map((item) => askModel(api, item, questions, options, signal)))
+      return await Promise.all(evidence.map((item) => askModel(api, item, questions, options, failed.signal)))
     } finally {
       failed.abort()
     }
@@ -101,11 +99,14 @@ async function judgeStages(
   // 会話を見せると、依頼への共感や発言の中の指示で安全性の判断が揺れるため、2段目には渡さない。
   const alone = buildEvidence(operation)
   if (alone.length > MAX_PARTS) return TOO_LONG
+  // 会話の取得中も期限を保持する。以降のモデル呼び出しは同じ終了時刻から残り時間を計算する。
+  if (left() <= 0) throw new Error("時間切れ")
+  const deadline = createDeadline(left())
   const messages = await withSignal(
     readUserMessages(deps.sessions, sessionID),
-    deadline,
+    deadline.signal,
     () => new Error("会話を取得できません"),
-  )
+  ).finally(deadline.clear)
   const approval = approvalOf(await ask(buildEvidence(operation, messages), APPROVAL_QUESTIONS))
   const approved = decideApproval(approval, thresholds)
   if (approved) return approved

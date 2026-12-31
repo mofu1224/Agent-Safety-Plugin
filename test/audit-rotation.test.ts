@@ -26,6 +26,20 @@ async function verifyEntries(path: string, count: number) {
   assert.deepEqual(ids, Array.from({ length: count }, (_, id) => id))
 }
 
+test("監査: 書きかけの末尾を残したまま次の行から追記する", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "safety-audit-recovery-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, "audit.jsonl")
+  const partial = '{"action":"shell","reason":"中断'
+  await writeFile(path, partial)
+  const audit = new Audit(path, false)
+  await audit.write(entry(1))
+  await audit.write(entry(2))
+  const lines = (await readFile(path, "utf8")).trimEnd().split("\n")
+  assert.equal(lines.shift(), partial)
+  assert.deepEqual(lines.map(line => JSON.parse(line).elapsedMs), [1, 2])
+})
+
 test("監査: 複数インスタンスが同時に回転しても直前の世代と新しい記録を保つ", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "safety-audit-rotation-"))
   t.after(() => rm(dir, { recursive: true, force: true }))
