@@ -119,3 +119,14 @@ test("記録: 並行するプロセスがまとめ直しても行を失わない
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("表示: 絵文字の書記素を分割せず、修飾子とキーキャップを2桁に数える", () => {
+  for (const item of ["👍🏽", "1️⃣", "🇯🇵", "👩‍💻"]) {
+    assert.equal(textWidth(item), 2, item)
+    assert.equal(fit(item + "abc", 3), item + "…", item)
+    assert.equal(fit("x" + item + "yz", 3), "x…", item)
+  }
+  assert.equal(textWidth("e\u0301"), 1)
+  assert.equal(fit("e\u0301abc", 2), "e\u0301…")
+  assert.equal(textWidth("あ𠮷"), 4)
+})
