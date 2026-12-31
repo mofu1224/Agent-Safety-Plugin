@@ -1,6 +1,6 @@
 {
   "name": "agent-safety-plugin",
-  "version": "2.5.2",
+  "version": "2.6.0",
   "private": true,
   "description": "OpenCode・Claude Code・Codex CLI・Antigravity CLIのコマンド実行を、任意のモデルで審査するプラグイン",
   "license": "MIT",
@@ -49,8 +49,11 @@
   },
   "overrides": {
     "cross-spawn": "^7.1.0",
-    "glob": "^15.0.8",
-    "minimatch": "^11.0.19",
-    "tar": "^8.0.0"
+    "glob": "^15.0.20",
+    "minimatch": "^11.0.31",
+    "babel-plugin-jsx-dom-expressions": {
+      "parse5": "8.1.1"
+    },
+    "tar": "^8.2.3"
   }
 }
