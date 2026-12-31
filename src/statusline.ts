@@ -15,10 +15,17 @@ const paint = (code: string, text: string) => (text === "" ? "" : `\u001b[${code
 /** CLIが左右に付ける余白。 */
 const MARGIN = 4
 const GAP = "  "
+const DEFAULT_COLUMNS = 80
+// 外から受け取る端末幅で、表示用の空白を無制限に作らない。
+const MAX_COLUMNS = 4096
+const terminalColumns = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.min(MAX_COLUMNS, Math.floor(value))
+    : undefined
 
 /** 左に状態と理由とコマンド、右端に件数。狭ければコマンド、件数の順に省く。 */
 export function statusLine(view: View, columns: number): string {
-  const width = Math.max(1, columns - MARGIN)
+  const width = Math.max(1, (terminalColumns(columns) ?? DEFAULT_COLUMNS) - MARGIN)
   const right = textWidth(view.summary)
   const room = width - right - GAP.length
   if (room < 12) return paint(COLORS[view.tone], fit(view.label, width))
@@ -54,11 +61,7 @@ export async function renderStatusInput(
   // 会話が始まる前の Antigravity CLI では conversation_id が空になる。起動直後から「まだ審査なし」を出す。
   const hasAgyPayload = host === "agy" && (input.product === "antigravity" || "conversation_id" in input || "session_id" in input)
   if (rawId === "" && !hasAgyPayload) return undefined
-  const liveWidth = typeof input.terminal_width === "number" && Number.isFinite(input.terminal_width) && input.terminal_width > 0
-    ? Math.floor(input.terminal_width)
-    : undefined
-  const envWidth = Number(env.COLUMNS)
-  const columns = liveWidth ?? (envWidth > 0 ? envWidth : 80)
+  const columns = terminalColumns(input.terminal_width) ?? terminalColumns(Number(env.COLUMNS)) ?? DEFAULT_COLUMNS
   const view = await currentView(statusPath(host, rawId || "__pending__", env), now)
   return statusLine(view, columns)
 }
