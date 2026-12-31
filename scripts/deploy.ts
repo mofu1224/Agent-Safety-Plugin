@@ -3,9 +3,9 @@
  * 版と内容ごとのフォルダへ写す。設定ファイルは書き換えない。
  */
 import { createHash } from "node:crypto"
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { isMain } from "../src/hosts/main.ts"
 import { AGY_HOOK_NAME, commandLine, stableNode, windowsShortName, type ShortName } from "./settings.ts"
 
@@ -49,23 +49,44 @@ export async function deploymentTarget(root: string, env: NodeJS.ProcessEnv = pr
   return join(base, `${version}-${hash.digest("hex").slice(0, 8)}`)
 }
 
-async function main(): Promise<void> {
-  const root = resolve(import.meta.dirname, "..")
-  const target = await deploymentTarget(root)
+/** 完成版だけを公開する。同じ内容を並行配置しても、他の処理の作業中のファイルに触れない。 */
+export async function deploy(root: string, env: NodeJS.ProcessEnv = process.env): Promise<{ target: string; created: boolean }> {
+  const target = await deploymentTarget(root, env)
+  const exists = async () => {
+    const info = await stat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined
+      throw error
+    })
+    if (info && !info.isDirectory()) throw new Error(`配置先がフォルダではありません: ${target}`)
+    return info !== undefined
+  }
+  if (await exists()) return { target, created: false }
 
-  if (await stat(target).catch(() => undefined)) console.log(`配置済みです: ${target}`)
-  else {
-    const staging = `${target}.tmp`
-    await rm(staging, { recursive: true, force: true })
-    await mkdir(staging, { recursive: true })
+  await mkdir(dirname(target), { recursive: true })
+  // 共有の .tmp は、別プロセスに消されたり、途中の内容を公開されたりする。
+  const staging = await mkdtemp(`${target}.tmp-`)
+  try {
     await cp(join(root, "src"), join(staging, "src"), { recursive: true })
     await cp(join(root, ".antigravity-plugin"), join(staging, ".antigravity-plugin"), { recursive: true })
     for (const name of ["package.json", "LICENSE"]) await cp(join(root, name), join(staging, name))
     const rawHooks = await readFile(join(root, "hooks.json"), "utf8")
     await writeFile(join(staging, "hooks.json"), deployedAgyHooks(rawHooks, process.execPath))
-    await rename(staging, target)
-    console.log(`配置しました: ${target}`)
+    try {
+      await rename(staging, target)
+    } catch (error) {
+      // 同じ版を先に公開したプロセスがいたら、完成版を再利用する。
+      if (await exists()) return { target, created: false }
+      throw error
+    }
+    return { target, created: true }
+  } finally {
+    await rm(staging, { recursive: true, force: true })
   }
+}
+
+async function main(): Promise<void> {
+  const { target, created } = await deploy(resolve(import.meta.dirname, ".."))
+  console.log(created ? `配置しました: ${target}` : `配置済みです: ${target}`)
   console.log("opencode.json の package に、このパスを指定してください。")
   console.log("Claude Code・Codex CLI・Antigravity CLIでは、npm run hooks -- claude|codex|agy --package <このパス> で登録します。")
   console.log("Antigravity CLIは、agy plugin install <このパス> でプラグインとしても導入できます。")
