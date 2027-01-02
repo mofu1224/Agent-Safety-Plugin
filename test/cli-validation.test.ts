@@ -46,6 +46,21 @@ test("mode: 配置先の入口がフォルダなら設定を変更しない", as
   assert.equal(await readFile(file, "utf8"), before)
 })
 
+test("mode: POSIXの配置先に含まれるバックスラッシュを区切りに変えない", { skip: process.platform === "win32" }, async (t) => {
+  const { dir, call } = await fixture(t)
+  const file = join(dir, "opencode.json")
+  const target = join(dir, "a\\b", "agent-safety-plugin")
+  await mkdir(join(target, "src"), { recursive: true })
+  await writeFile(join(target, "src", "index.ts"), "")
+  await writeFile(join(target, "src", "config.ts"), "managedFallback")
+  await writeFile(file, JSON.stringify({ plugins: [{ package: "github:mofu1224/Agent-Safety-Plugin" }] }))
+  await call("mode.ts", "enforce", "--config", file, "--package", target)
+  const settings = JSON.parse(await readFile(file, "utf8"))
+  assert.equal(settings.plugins[0].package, target)
+  assert.equal(settings.plugins[0].options.mode, "enforce")
+  assert.equal(await readFile(join(settings.plugins[0].package, "src", "index.ts"), "utf8"), "")
+})
+
 test("hooks: 余分なホストや空のパスは登録前に拒否する", async (t) => {
   const { dir, call } = await fixture(t)
   const file = join(dir, "hooks.json")

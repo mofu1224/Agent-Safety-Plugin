@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { test } from "node:test"
 import { promisify } from "node:util"
+import { pathToFileURL } from "node:url"
 import { deploymentTarget } from "../scripts/deploy.ts"
 import { backupConfigs, backupTargets, cleanBackups, cleanOldVersions, detectHosts, setupHome, statusOf } from "../scripts/setup.ts"
 
@@ -213,6 +214,33 @@ test("自動配置: 同時に起動しても他の一時フォルダを壊さず
   assert.deepEqual((await readdir(dirname(target))).sort(), ["1.0.0-12345678", basename(target), basename(other)].sort())
   for (const name of ["src/review.ts", "src/hook.ts", "package.json"])
     assert.deepEqual(await readFile(join(target, name)), await readFile(join(root, name)))
+})
+
+test("自動配置: POSIXのバックスラッシュを含む名前と階層のある名前を区別する", { skip: process.platform === "win32" }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "safety-deploy-backslash-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { env } = await fixture(dir)
+  const source = join(dir, "source")
+  await mkdir(join(source, "src", "a"), { recursive: true })
+  await mkdir(join(source, ".antigravity-plugin"), { recursive: true })
+  await writeFile(join(source, "package.json"), JSON.stringify({ version: "1.0.0" }))
+  await writeFile(join(source, "LICENSE"), "")
+  await writeFile(join(source, "hooks.json"), "{}")
+  const literal = join("src", "a\\b.ts")
+  const nested = join("src", "a", "b.ts")
+  await writeFile(join(source, literal), "literal")
+  await writeFile(join(source, nested), "nested")
+
+  const target = await deploymentTarget(source, env)
+  const deploy = pathToFileURL(join(root, "scripts", "deploy.ts")).href
+  const code = `import { deploy } from ${JSON.stringify(deploy)}; console.log(JSON.stringify(await deploy(process.argv[1])))`
+  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code, source], { env })
+  assert.deepEqual(JSON.parse(stdout), { target, created: true })
+  assert.equal(await readFile(join(target, literal), "utf8"), "literal")
+  assert.equal(await readFile(join(target, nested), "utf8"), "nested")
+  assert.equal(await deploymentTarget(source, env), target)
+  await writeFile(join(source, literal), "changed")
+  assert.notEqual(await deploymentTarget(source, env), target)
 })
 
 test("自動配置: キャッシュ内のモジュールが壊れていたら登録前に止め、既存の設定を保つ", async (t) => {

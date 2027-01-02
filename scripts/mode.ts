@@ -51,7 +51,8 @@ async function packagePath(): Promise<string | undefined> {
   const path = resolve(values.package)
   if (!(await stat(join(path, "src", "index.ts")).catch(() => undefined))?.isFile())
     throw new Error(`配置先にプラグインがありません: ${path}`)
-  return path.replaceAll("\\", "/")
+  // POSIX ではバックスラッシュも名前の一部になる。Windows の区切りだけを変える。
+  return process.platform === "win32" ? path.replaceAll("\\", "/") : path
 }
 
 /** 備えの印（managedFallback）を知らない旧版に書くと、設定の誤りになってすべて確認になる。書く前に止める。 */

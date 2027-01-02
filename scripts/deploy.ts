@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto"
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, join, relative, resolve } from "node:path"
+import { dirname, join, relative, resolve, sep } from "node:path"
 import { isMain } from "../src/hosts/main.ts"
 import { AGY_HOOK_NAME, commandLine, stableNode, windowsShortName, type ShortName } from "./settings.ts"
 
@@ -40,7 +40,7 @@ async function prepare(root: string, env: NodeJS.ProcessEnv) {
   for (const folder of ["src", ".antigravity-plugin"]) {
     const entries = await readdir(join(root, folder), { recursive: true, withFileTypes: true })
     for (const entry of entries) {
-      if (entry.isFile()) names.push(relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+      if (entry.isFile()) names.push(relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
     }
   }
   const files = new Map<string, Buffer>()
