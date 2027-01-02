@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { after, before, test } from "node:test"
@@ -313,6 +313,27 @@ test("Claude Codeの表示は、ほかの設定を残して入れ、外せる。
   const other = '{"statusLine":{"type":"command","command":"mine.sh"}}'
   assert.deepEqual(changeClaudeStatus(other, command), { text: other, kept: true })
   assert.equal(changeClaudeStatus(other, undefined).text, other)
+})
+
+test("POSIXの表示は、空白・引用符・バックスラッシュを含む絶対パスをそのまま実行する", { skip: process.platform === "win32" }, async () => {
+  const folder = join(dir, "a b'c\\d$e")
+  await mkdir(folder)
+  const node = join(folder, "my node")
+  const script = join(folder, "statusline.ts")
+  await symlink(process.execPath, node)
+  await writeFile(script, "console.log(JSON.stringify(process.argv.slice(2)))\n")
+  for (const [command, change, args] of [
+    [claudeCommand(node, script), changeClaudeStatus, ["agent-safety-plugin"]],
+    [agyCommand(node, script), changeAgyStatus, ["agy", "agent-safety-plugin"]],
+  ] as const) {
+    const registered = change("{}", command)
+    const stored = JSON.parse(registered.text).statusLine.command
+    // PATH に node が無くても、指定した node と入口を実際の sh から実行できる。
+    const result = await run("/bin/sh", ["-c", stored], { env: { ...process.env, PATH: "" } })
+    assert.deepEqual(JSON.parse(result.stdout), args)
+    assert.equal(change(registered.text, command).text, registered.text)
+    assert.deepEqual(JSON.parse(change(registered.text, undefined).text), {})
+  }
 })
 
 test("Codexの表示は、書式とほかの設定を残して入れ、外せる", () => {
