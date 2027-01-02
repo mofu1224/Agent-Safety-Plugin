@@ -142,19 +142,32 @@ const charWidth = (char: string) =>
     : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{18aff}\u{1b000}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{3fffd}]|\p{Extended_Pictographic}/u.test(char)
       ? 2
       : 1
-/** 表示幅。全角は2桁として数える。 */
-export const textWidth = (value: string) => [...value].reduce((sum, char) => sum + charWidth(char), 0)
+// 結合された絵文字は、構成するコードポイントの幅の合計ではなく、1つの表示単位として扱う。
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const clusterWidth = (cluster: string): number => {
+  if (/^[#*0-9]\uFE0F?\u20E3$/u.test(cluster)) return 2
+  if (/^\p{Regional_Indicator}{2}$/u.test(cluster)) return 2
+  if (/\p{Extended_Pictographic}/u.test(cluster) && /[\uFE0F\u200D]|\p{Emoji_Modifier}/u.test(cluster)) return 2
+  return [...cluster].reduce((sum, char) => sum + charWidth(char), 0)
+}
 
-/** 表示幅に収める。 */
+/** 表示幅。全角と連結された絵文字は2桁として数える。 */
+export function textWidth(value: string): number {
+  let width = 0
+  for (const { segment } of graphemes.segment(value)) width += clusterWidth(segment)
+  return width
+}
+
+/** 表示幅に収める。結合文字や絵文字を途中で割らない。 */
 export function fit(value: string, width: number): string {
   if (textWidth(value) <= width) return value
   let used = 0
   let output = ""
-  for (const char of value) {
-    const size = charWidth(char)
+  for (const { segment } of graphemes.segment(value)) {
+    const size = clusterWidth(segment)
     if (used + size > width - 1) return width > 0 ? `${output}…` : ""
     used += size
-    output += char
+    output += segment
   }
   return output
 }
