@@ -373,7 +373,7 @@ test("審査: 承認があれば1段目で許可し、なければ2段目へ会�
   }
 })
 
-test("審査: どちらの段の失敗も確認になり、2段の合計で制限時間に収まる", async () => {
+test("審査: どちらの段の失敗も確認になり、2段の合計で制限時間に収まる", async (t) => {
   for (const stage of [APPROVAL, RISK_NAMES[0]]) {
     const api: DecisionApi = async (input, options) => {
       if (input.questions[0]?.name === stage) throw new Error("x")
@@ -385,9 +385,36 @@ test("審査: どちらの段の失敗も確認になり、2段の合計で制�
     await new Promise((resolve) => setTimeout(resolve, 150))
     return answering({})(input, options)
   }
-  const start = performance.now()
-  assert.equal((await review(deps(slow, 200), "s", shell("make"))).source, "failure")
-  assert.ok(performance.now() - start < 280)
+  // 混雑した CI の実時間ではなく、同じ論理時計で期限とタイマーを進める。
+  // 200ms を2段で共有し、期限に達するまでは待機し、期限ちょうどで確認になることを検証する。
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  let now = 0
+  t.mock.method(performance, "now", () => now)
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+  const advance = async (ms: number) => {
+    now += ms
+    t.mock.timers.tick(ms)
+    await flush()
+  }
+  const stages: [number, string][] = []
+  let settled = false
+  const pending = review(deps(slow, 200), "s", shell("make"), (stage) => stages.push([now, stage])).then((verdict) => {
+    settled = true
+    return verdict
+  })
+  await flush()
+  await advance(100)
+  await advance(50)
+  assert.deepEqual(stages, [[0, "approval"], [150, "safety"]])
+  await advance(25)
+  await advance(24)
+  assert.equal(settled, false)
+  await advance(1)
+  assert.equal(settled, true)
+  const verdict = await pending
+  assert.equal(verdict.effect, "ask")
+  assert.equal(verdict.source, "failure")
+  assert.match(verdict.reason, /時間切れ/)
 })
 
 test("審査: 失敗はすべてaskになる", async () => {
